@@ -1,0 +1,398 @@
+import {
+  MiddlewareConsumer,
+  Module,
+  NestModule,
+  RequestMethod,
+} from '@nestjs/common';
+import {
+  IBusinessAuditLogRepository,
+  IClockPort,
+  IIdGenerator,
+  IMenuRepository,
+  IPasswordHasher,
+  IPermissionRepository,
+  IRoleRepository,
+  ISecurityEventLogRepository,
+  ITokenService,
+  IUnitOfWork,
+  IUserCredentialRepository,
+  IUserRepository,
+  IUserSessionRepository,
+} from '../../application/ports';
+import {
+  BUSINESS_AUDIT_LOG_REPOSITORY_PORT,
+  CLOCK_PORT,
+  ID_GENERATOR_PORT,
+  MENU_REPOSITORY_PORT,
+  PASSWORD_HASHER_PORT,
+  PERMISSION_REPOSITORY_PORT,
+  ROLE_REPOSITORY_PORT,
+  SECURITY_EVENT_LOG_REPOSITORY_PORT,
+  TOKEN_SERVICE_PORT,
+  UNIT_OF_WORK_PORT,
+  USER_CREDENTIAL_REPOSITORY_PORT,
+  USER_REPOSITORY_PORT,
+  USER_SESSION_REPOSITORY_PORT,
+} from '../../infrastructure/di/port.tokens';
+import {
+  ActivateUserUseCase,
+  AdminRevokeUserSessionsUseCase,
+  CreateUserUseCase,
+  DeactivateUserUseCase,
+  GetCurrentUserUseCase,
+  GetUserDetailUseCase,
+  ListUsersUseCase,
+  LoginUseCase,
+  LogoutAllOwnSessionsUseCase,
+  LogoutCurrentSessionUseCase,
+  RefreshSessionTokenUseCase,
+  SuspendUserUseCase,
+  UpdateUserUseCase,
+} from './application';
+import {
+  AuthController,
+  AuthCookieHelper,
+  AuthNoStoreMiddleware,
+  UsersController,
+  UserSessionsController,
+} from './presentation';
+
+@Module({
+  controllers: [AuthController, UserSessionsController, UsersController],
+  providers: [
+    AuthCookieHelper,
+    {
+      provide: LoginUseCase,
+      useFactory: (
+        unitOfWork: IUnitOfWork,
+        userCredentialRepo: IUserCredentialRepository,
+        userRepo: IUserRepository,
+        userSessionRepo: IUserSessionRepository,
+        passwordHasher: IPasswordHasher,
+        tokenService: ITokenService,
+        securityEventLogger: ISecurityEventLogRepository,
+        idGenerator: IIdGenerator,
+        clock: IClockPort,
+      ) =>
+        new LoginUseCase(
+          unitOfWork,
+          userCredentialRepo,
+          userRepo,
+          userSessionRepo,
+          passwordHasher,
+          tokenService,
+          securityEventLogger,
+          idGenerator,
+          clock,
+        ),
+      inject: [
+        UNIT_OF_WORK_PORT,
+        USER_CREDENTIAL_REPOSITORY_PORT,
+        USER_REPOSITORY_PORT,
+        USER_SESSION_REPOSITORY_PORT,
+        PASSWORD_HASHER_PORT,
+        TOKEN_SERVICE_PORT,
+        SECURITY_EVENT_LOG_REPOSITORY_PORT,
+        ID_GENERATOR_PORT,
+        CLOCK_PORT,
+      ],
+    },
+    {
+      provide: RefreshSessionTokenUseCase,
+      useFactory: (
+        unitOfWork: IUnitOfWork,
+        userSessionRepo: IUserSessionRepository,
+        userRepo: IUserRepository,
+        tokenService: ITokenService,
+        securityEventLogger: ISecurityEventLogRepository,
+        idGenerator: IIdGenerator,
+        clock: IClockPort,
+      ) =>
+        new RefreshSessionTokenUseCase(
+          unitOfWork,
+          userSessionRepo,
+          userRepo,
+          tokenService,
+          securityEventLogger,
+          idGenerator,
+          clock,
+        ),
+      inject: [
+        UNIT_OF_WORK_PORT,
+        USER_SESSION_REPOSITORY_PORT,
+        USER_REPOSITORY_PORT,
+        TOKEN_SERVICE_PORT,
+        SECURITY_EVENT_LOG_REPOSITORY_PORT,
+        ID_GENERATOR_PORT,
+        CLOCK_PORT,
+      ],
+    },
+    {
+      provide: LogoutCurrentSessionUseCase,
+      useFactory: (
+        unitOfWork: IUnitOfWork,
+        userSessionRepo: IUserSessionRepository,
+        securityEventLogger: ISecurityEventLogRepository,
+      ) =>
+        new LogoutCurrentSessionUseCase(
+          unitOfWork,
+          userSessionRepo,
+          securityEventLogger,
+        ),
+      inject: [
+        UNIT_OF_WORK_PORT,
+        USER_SESSION_REPOSITORY_PORT,
+        SECURITY_EVENT_LOG_REPOSITORY_PORT,
+      ],
+    },
+    {
+      provide: LogoutAllOwnSessionsUseCase,
+      useFactory: (
+        unitOfWork: IUnitOfWork,
+        userSessionRepo: IUserSessionRepository,
+        securityEventLogger: ISecurityEventLogRepository,
+      ) =>
+        new LogoutAllOwnSessionsUseCase(
+          unitOfWork,
+          userSessionRepo,
+          securityEventLogger,
+        ),
+      inject: [
+        UNIT_OF_WORK_PORT,
+        USER_SESSION_REPOSITORY_PORT,
+        SECURITY_EVENT_LOG_REPOSITORY_PORT,
+      ],
+    },
+    {
+      provide: AdminRevokeUserSessionsUseCase,
+      useFactory: (
+        unitOfWork: IUnitOfWork,
+        userRepo: IUserRepository,
+        roleRepo: IRoleRepository,
+        userSessionRepo: IUserSessionRepository,
+        businessAuditLogger: IBusinessAuditLogRepository,
+        securityEventLogger: ISecurityEventLogRepository,
+      ) =>
+        new AdminRevokeUserSessionsUseCase(
+          unitOfWork,
+          userRepo,
+          roleRepo,
+          userSessionRepo,
+          businessAuditLogger,
+          securityEventLogger,
+        ),
+      inject: [
+        UNIT_OF_WORK_PORT,
+        USER_REPOSITORY_PORT,
+        ROLE_REPOSITORY_PORT,
+        USER_SESSION_REPOSITORY_PORT,
+        BUSINESS_AUDIT_LOG_REPOSITORY_PORT,
+        SECURITY_EVENT_LOG_REPOSITORY_PORT,
+      ],
+    },
+    {
+      provide: ListUsersUseCase,
+      useFactory: (userRepo: IUserRepository) => new ListUsersUseCase(userRepo),
+      inject: [USER_REPOSITORY_PORT],
+    },
+    {
+      provide: GetUserDetailUseCase,
+      useFactory: (userRepo: IUserRepository, roleRepo: IRoleRepository) =>
+        new GetUserDetailUseCase(userRepo, roleRepo),
+      inject: [USER_REPOSITORY_PORT, ROLE_REPOSITORY_PORT],
+    },
+    {
+      provide: CreateUserUseCase,
+      useFactory: (
+        unitOfWork: IUnitOfWork,
+        userRepo: IUserRepository,
+        userCredentialRepo: IUserCredentialRepository,
+        passwordHasher: IPasswordHasher,
+        businessAuditLogger: IBusinessAuditLogRepository,
+        securityEventLogger: ISecurityEventLogRepository,
+        idGenerator: IIdGenerator,
+        clock: IClockPort,
+      ) =>
+        new CreateUserUseCase(
+          unitOfWork,
+          userRepo,
+          userCredentialRepo,
+          passwordHasher,
+          businessAuditLogger,
+          securityEventLogger,
+          idGenerator,
+          clock,
+        ),
+      inject: [
+        UNIT_OF_WORK_PORT,
+        USER_REPOSITORY_PORT,
+        USER_CREDENTIAL_REPOSITORY_PORT,
+        PASSWORD_HASHER_PORT,
+        BUSINESS_AUDIT_LOG_REPOSITORY_PORT,
+        SECURITY_EVENT_LOG_REPOSITORY_PORT,
+        ID_GENERATOR_PORT,
+        CLOCK_PORT,
+      ],
+    },
+    {
+      provide: UpdateUserUseCase,
+      useFactory: (
+        unitOfWork: IUnitOfWork,
+        userRepo: IUserRepository,
+        roleRepo: IRoleRepository,
+        businessAuditLogger: IBusinessAuditLogRepository,
+        clock: IClockPort,
+      ) =>
+        new UpdateUserUseCase(
+          unitOfWork,
+          userRepo,
+          roleRepo,
+          businessAuditLogger,
+          clock,
+        ),
+      inject: [
+        UNIT_OF_WORK_PORT,
+        USER_REPOSITORY_PORT,
+        ROLE_REPOSITORY_PORT,
+        BUSINESS_AUDIT_LOG_REPOSITORY_PORT,
+        CLOCK_PORT,
+      ],
+    },
+    {
+      provide: ActivateUserUseCase,
+      useFactory: (
+        unitOfWork: IUnitOfWork,
+        userRepo: IUserRepository,
+        roleRepo: IRoleRepository,
+        businessAuditLogger: IBusinessAuditLogRepository,
+        securityEventLogger: ISecurityEventLogRepository,
+        clock: IClockPort,
+      ) =>
+        new ActivateUserUseCase(
+          unitOfWork,
+          userRepo,
+          roleRepo,
+          businessAuditLogger,
+          securityEventLogger,
+          clock,
+        ),
+      inject: [
+        UNIT_OF_WORK_PORT,
+        USER_REPOSITORY_PORT,
+        ROLE_REPOSITORY_PORT,
+        BUSINESS_AUDIT_LOG_REPOSITORY_PORT,
+        SECURITY_EVENT_LOG_REPOSITORY_PORT,
+        CLOCK_PORT,
+      ],
+    },
+    {
+      provide: SuspendUserUseCase,
+      useFactory: (
+        unitOfWork: IUnitOfWork,
+        userRepo: IUserRepository,
+        roleRepo: IRoleRepository,
+        userSessionRepo: IUserSessionRepository,
+        businessAuditLogger: IBusinessAuditLogRepository,
+        securityEventLogger: ISecurityEventLogRepository,
+        clock: IClockPort,
+      ) =>
+        new SuspendUserUseCase(
+          unitOfWork,
+          userRepo,
+          roleRepo,
+          userSessionRepo,
+          businessAuditLogger,
+          securityEventLogger,
+          clock,
+        ),
+      inject: [
+        UNIT_OF_WORK_PORT,
+        USER_REPOSITORY_PORT,
+        ROLE_REPOSITORY_PORT,
+        USER_SESSION_REPOSITORY_PORT,
+        BUSINESS_AUDIT_LOG_REPOSITORY_PORT,
+        SECURITY_EVENT_LOG_REPOSITORY_PORT,
+        CLOCK_PORT,
+      ],
+    },
+    {
+      provide: DeactivateUserUseCase,
+      useFactory: (
+        unitOfWork: IUnitOfWork,
+        userRepo: IUserRepository,
+        roleRepo: IRoleRepository,
+        userSessionRepo: IUserSessionRepository,
+        businessAuditLogger: IBusinessAuditLogRepository,
+        securityEventLogger: ISecurityEventLogRepository,
+        clock: IClockPort,
+      ) =>
+        new DeactivateUserUseCase(
+          unitOfWork,
+          userRepo,
+          roleRepo,
+          userSessionRepo,
+          businessAuditLogger,
+          securityEventLogger,
+          clock,
+        ),
+      inject: [
+        UNIT_OF_WORK_PORT,
+        USER_REPOSITORY_PORT,
+        ROLE_REPOSITORY_PORT,
+        USER_SESSION_REPOSITORY_PORT,
+        BUSINESS_AUDIT_LOG_REPOSITORY_PORT,
+        SECURITY_EVENT_LOG_REPOSITORY_PORT,
+        CLOCK_PORT,
+      ],
+    },
+    {
+      provide: GetCurrentUserUseCase,
+      useFactory: (
+        userRepo: IUserRepository,
+        roleRepo: IRoleRepository,
+        permissionRepo: IPermissionRepository,
+        menuRepo: IMenuRepository,
+      ) =>
+        new GetCurrentUserUseCase(userRepo, roleRepo, permissionRepo, menuRepo),
+      inject: [
+        USER_REPOSITORY_PORT,
+        ROLE_REPOSITORY_PORT,
+        PERMISSION_REPOSITORY_PORT,
+        MENU_REPOSITORY_PORT,
+      ],
+    },
+  ],
+  exports: [
+    LoginUseCase,
+    RefreshSessionTokenUseCase,
+    LogoutCurrentSessionUseCase,
+    LogoutAllOwnSessionsUseCase,
+    AdminRevokeUserSessionsUseCase,
+    GetCurrentUserUseCase,
+    ListUsersUseCase,
+    GetUserDetailUseCase,
+    CreateUserUseCase,
+    UpdateUserUseCase,
+    ActivateUserUseCase,
+    SuspendUserUseCase,
+    DeactivateUserUseCase,
+  ],
+})
+export class IdentityAccessModule implements NestModule {
+  public configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(AuthNoStoreMiddleware).forRoutes(
+      { path: 'auth/me', method: RequestMethod.GET },
+      { path: 'auth/login', method: RequestMethod.POST },
+      { path: 'auth/refresh', method: RequestMethod.POST },
+      { path: 'auth/logout', method: RequestMethod.POST },
+      { path: 'auth/logout-all', method: RequestMethod.POST },
+      { path: 'users', method: RequestMethod.GET },
+      { path: 'users', method: RequestMethod.POST },
+      { path: 'users/:userId', method: RequestMethod.GET },
+      { path: 'users/:userId', method: RequestMethod.PATCH },
+      { path: 'users/:userId/activate', method: RequestMethod.POST },
+      { path: 'users/:userId/suspend', method: RequestMethod.POST },
+      { path: 'users/:userId/deactivate', method: RequestMethod.POST },
+    );
+  }
+}

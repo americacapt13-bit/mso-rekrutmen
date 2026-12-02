@@ -1,0 +1,30 @@
+{
+  "name": "recruitment-management-system",
+  "version": "0.0.1",
+  "private": true,
+  "packageManager": "pnpm@12.11.2",
+  "scripts": {
+    "dev": "concurrently -n \"web,api,worker\" -c \"cyan,magenta,yellow\" \"pnpm --filter @repo/web dev\" \"pnpm --filter @repo/api dev\" \"pnpm --filter @repo/worker dev\"",
+    "dev:web": "pnpm --filter @repo/web dev",
+    "dev:api": "pnpm --filter @repo/api dev",
+    "dev:worker": "pnpm --filter @repo/worker dev",
+    "build": "pnpm --filter \"./packages/*\" build && pnpm --filter \"./apps/*\" build",
+    "build:packages": "pnpm --filter \"./packages/*\" build",
+    "db:generate": "pnpm --filter @repo/api prisma:generate",
+    "db:validate": "pnpm --filter @repo/api prisma:validate",
+    "db:seed": "pnpm --filter @repo/api db:seed",
+    "typecheck": "pnpm -r run typecheck",
+    "lint": "pnpm -r run lint",
+    "format": "prettier --write \"**/*.{ts,tsx,js,json,md}\"",
+    "format:check": "prettier --check \"**/*.{ts,tsx,js,json,md}\""
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "prettier": "^3.4.2",
+    "typescript": "~5.7.3"
+  }
+}

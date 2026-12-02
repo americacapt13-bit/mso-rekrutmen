@@ -1,0 +1,397 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum UserStatus {
+  ACTIVE
+  PENDING_VERIFICATION
+  SUSPENDED
+  DEACTIVATED
+
+  @@map("user_status")
+}
+
+model User {
+  id                String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email             String     @unique @db.VarChar(255)
+  username          String?    @unique @db.VarChar(50)
+  name              String     @db.VarChar(255)
+  passwordHash      String?    @map("password_hash") @db.VarChar(255)
+  status            UserStatus @default(PENDING_VERIFICATION)
+  emailVerifiedAt   DateTime?  @map("email_verified_at") @db.Timestamptz(6)
+  passwordChangedAt DateTime?  @map("password_changed_at") @db.Timestamptz(6)
+  lastLoginAt       DateTime?  @map("last_login_at") @db.Timestamptz(6)
+  createdAt         DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt         DateTime?  @map("deleted_at") @db.Timestamptz(6)
+
+  candidateProfile     CandidateProfile?
+  userRoles            UserRole[]
+  createdVacancies     JobVacancy[]              @relation("VacancyAuthor")
+  closedVacancies      JobVacancy[]              @relation("VacancyCloser")
+  assignedApplications JobApplication[]          @relation("AssignedRecruiter")
+  stageHistories       ApplicationStageHistory[] @relation("StageChangedBy")
+  scheduledInterviews  Interview[]               @relation("InterviewScheduler")
+  interviewFeedbacks   InterviewFeedback[]       @relation("InterviewEvaluator")
+  businessAuditLogs    BusinessAuditLog[]        @relation("BusinessAuditActor")
+  securityEventLogs    SecurityEventLog[]        @relation("SecurityEventUser")
+  sessions             UserSession[]             @relation("UserSessions")
+
+  @@index([status])
+  @@map("users")
+}
+
+model CandidateProfile {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId       String?   @unique @map("user_id") @db.Uuid
+  name         String    @db.VarChar(255)
+  email        String    @unique @db.VarChar(255)
+  phone        String?   @db.VarChar(30)
+  dateOfBirth  DateTime? @map("date_of_birth") @db.Date
+  address      String?   @db.Text
+  linkedinUrl  String?   @map("linkedin_url") @db.VarChar(255)
+  portfolioUrl String?   @map("portfolio_url") @db.VarChar(255)
+  summary      String?   @db.Text
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user         User?               @relation(fields: [userId], references: [id], onDelete: SetNull)
+  applications JobApplication[]
+  documents    CandidateDocument[]
+
+  @@map("candidate_profiles")
+}
+
+model Department {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name        String   @db.VarChar(100)
+  code        String   @unique @db.VarChar(20)
+  description String?  @db.Text
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  vacancies JobVacancy[]
+
+  @@index([isActive])
+  @@map("departments")
+}
+
+model JobVacancy {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  departmentId   String    @map("department_id") @db.Uuid
+  title          String    @db.VarChar(255)
+  slug           String    @unique @db.VarChar(255)
+  description    String    @db.Text
+  requirements   String    @db.Text
+  employmentType String    @default("FULL_TIME") @map("employment_type") @db.VarChar(50)
+  workLocation   String    @map("work_location") @db.VarChar(100)
+  status         String    @default("DRAFT") @db.VarChar(30)
+  quota          Int?
+  publishedAt    DateTime? @map("published_at") @db.Timestamptz(6)
+  closingAt      DateTime? @map("closing_at") @db.Timestamptz(6)
+  closedAt       DateTime? @map("closed_at") @db.Timestamptz(6)
+  closedById     String?   @map("closed_by_id") @db.Uuid
+  createdById    String    @map("created_by_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  department   Department       @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  createdBy    User             @relation("VacancyAuthor", fields: [createdById], references: [id], onDelete: Restrict)
+  closedBy     User?            @relation("VacancyCloser", fields: [closedById], references: [id], onDelete: Restrict)
+  applications JobApplication[]
+
+  @@index([departmentId])
+  @@index([status])
+  @@index([publishedAt])
+  @@index([closedById])
+  @@index([status, publishedAt(sort: Desc)], map: "job_vacancies_lookup_idx")
+  @@map("job_vacancies")
+}
+
+model JobApplication {
+  id                     String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  applicationNumber      String   @unique @map("application_number") @db.VarChar(50)
+  vacancyId              String   @map("vacancy_id") @db.Uuid
+  candidateId            String   @map("candidate_id") @db.Uuid
+  candidateNameSnapshot  String   @map("candidate_name_snapshot") @db.VarChar(255)
+  candidatePhoneSnapshot String?  @map("candidate_phone_snapshot") @db.VarChar(30)
+  status                 String   @default("SUBMITTED") @db.VarChar(30)
+  appliedAt              DateTime @default(now()) @map("applied_at") @db.Timestamptz(6)
+  currentStageChangedAt  DateTime @default(now()) @map("current_stage_changed_at") @db.Timestamptz(6)
+  assignedRecruiterId    String?  @map("assigned_recruiter_id") @db.Uuid
+  coverLetter            String?  @map("cover_letter") @db.Text
+  rejectionReason        String?  @map("rejection_reason") @db.Text
+  withdrawnReason        String?  @map("withdrawn_reason") @db.Text
+  privacyConsentAt       DateTime @map("privacy_consent_at") @db.Timestamptz(6)
+  privacyPolicyVersion   String   @map("privacy_policy_version") @db.VarChar(20)
+  createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  vacancy           JobVacancy                @relation(fields: [vacancyId], references: [id], onDelete: Restrict)
+  candidate         CandidateProfile          @relation(fields: [candidateId], references: [id], onDelete: Restrict)
+  assignedRecruiter User?                     @relation("AssignedRecruiter", fields: [assignedRecruiterId], references: [id], onDelete: SetNull)
+  stageHistories    ApplicationStageHistory[]
+  interviews        Interview[]
+  documents         CandidateDocument[]
+
+  @@unique([id, candidateId], map: "job_applications_id_candidate_key")
+  @@index([candidateId])
+  @@index([status])
+  @@index([vacancyId, status], map: "job_applications_pipeline_idx")
+  @@index([assignedRecruiterId])
+  @@map("job_applications")
+}
+
+model CandidateDocument {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  candidateId      String    @map("candidate_id") @db.Uuid
+  applicationId    String?   @map("application_id") @db.Uuid
+  documentType     String    @default("CV") @map("document_type") @db.VarChar(50)
+  originalFilename String    @map("original_filename") @db.VarChar(255)
+  storageKey       String    @unique @map("storage_key") @db.VarChar(500)
+  mimeType         String    @map("mime_type") @db.VarChar(100)
+  sizeBytes        BigInt    @map("size_bytes")
+  checksumSha256   String?   @map("checksum_sha256") @db.VarChar(64)
+  scanStatus       String    @default("PENDING") @map("scan_status") @db.VarChar(30)
+  leaseOwner       String?   @map("lease_owner") @db.VarChar(100)
+  leaseToken       String?   @map("lease_token") @db.Uuid
+  leaseExpiresAt   DateTime? @map("lease_expires_at") @db.Timestamptz(6)
+  retryCount       Int       @default(0) @map("retry_count")
+  nextRetryAt      DateTime? @map("next_retry_at") @db.Timestamptz(6)
+  failureCode      String?   @map("failure_code") @db.VarChar(50)
+  uploadedAt       DateTime  @default(now()) @map("uploaded_at") @db.Timestamptz(6)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  candidate   CandidateProfile @relation(fields: [candidateId], references: [id], onDelete: Restrict)
+  application JobApplication?  @relation(fields: [applicationId, candidateId], references: [id, candidateId], onDelete: Restrict, map: "candidate_documents_application_candidate_fkey")
+
+  @@index([candidateId])
+  @@index([applicationId])
+  @@index([scanStatus, nextRetryAt, leaseExpiresAt, createdAt], map: "candidate_documents_claim_idx")
+  @@index([leaseToken])
+  @@map("candidate_documents")
+}
+
+model ApplicationStageHistory {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  applicationId String   @map("application_id") @db.Uuid
+  fromStatus    String?  @map("from_status") @db.VarChar(30)
+  toStatus      String   @map("to_status") @db.VarChar(30)
+  changedById   String?  @map("changed_by_id") @db.Uuid
+  reason        String?  @db.Text
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  application JobApplication @relation(fields: [applicationId], references: [id], onDelete: Restrict, map: "stage_histories_application_id_fkey")
+  changedBy   User?          @relation("StageChangedBy", fields: [changedById], references: [id], onDelete: Restrict, map: "stage_histories_changed_by_id_fkey")
+
+  @@index([applicationId], map: "stage_histories_application_id_idx")
+  @@index([createdAt], map: "stage_histories_created_at_idx")
+  @@map("application_stage_histories")
+}
+
+model Interview {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  applicationId String   @map("application_id") @db.Uuid
+  scheduledById String   @map("scheduled_by_id") @db.Uuid
+  title         String   @db.VarChar(255)
+  round         Int      @default(1)
+  startsAt      DateTime @map("starts_at") @db.Timestamptz(6)
+  endsAt        DateTime @map("ends_at") @db.Timestamptz(6)
+  locationOrUrl String?  @map("location_or_url") @db.VarChar(500)
+  status        String   @default("SCHEDULED") @db.VarChar(30)
+  notes         String?  @db.Text
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  application JobApplication      @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+  scheduledBy User                @relation("InterviewScheduler", fields: [scheduledById], references: [id], onDelete: Restrict)
+  feedbacks   InterviewFeedback[]
+
+  @@index([applicationId])
+  @@index([startsAt])
+  @@index([status])
+  @@map("interviews")
+}
+
+model InterviewFeedback {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  interviewId    String   @map("interview_id") @db.Uuid
+  interviewerId  String   @map("interviewer_id") @db.Uuid
+  rating         Int
+  recommendation String   @db.VarChar(50)
+  strengths      String?  @db.Text
+  weaknesses     String?  @db.Text
+  comments       String?  @db.Text
+  submittedAt    DateTime @default(now()) @map("submitted_at") @db.Timestamptz(6)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  interview   Interview @relation(fields: [interviewId], references: [id], onDelete: Restrict)
+  interviewer User      @relation("InterviewEvaluator", fields: [interviewerId], references: [id], onDelete: Restrict)
+
+  @@unique([interviewId, interviewerId], map: "interview_feedback_interview_interviewer_key")
+  @@index([interviewId])
+  @@index([interviewerId])
+  @@map("interview_feedback")
+}
+
+model Role {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name        String   @db.VarChar(100)
+  slug        String   @unique @db.VarChar(50)
+  description String?  @db.VarChar(255)
+  isSystem    Boolean  @default(true) @map("is_system")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  userRoles       UserRole[]
+  rolePermissions RolePermission[]
+
+  @@index([isActive])
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  resource    String   @db.VarChar(50)
+  action      String   @db.VarChar(50)
+  key         String   @unique @db.VarChar(100)
+  description String?  @db.VarChar(255)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  rolePermissions RolePermission[]
+  menuPermissions MenuPermission[]
+
+  @@unique([resource, action])
+  @@map("permissions")
+}
+
+model UserRole {
+  userId    String   @map("user_id") @db.Uuid
+  roleId    String   @map("role_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@index([roleId])
+  @@map("user_roles")
+}
+
+model RolePermission {
+  roleId       String   @map("role_id") @db.Uuid
+  permissionId String   @map("permission_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+model Menu {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  parentId  String?  @map("parent_id") @db.Uuid
+  label     String   @db.VarChar(100)
+  routeName String?  @map("route_name") @db.VarChar(100)
+  icon      String?  @db.VarChar(50)
+  sortOrder Int      @default(0) @map("sort_order")
+  isVisible Boolean  @default(true) @map("is_visible")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  parent          Menu?            @relation("MenuHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  children        Menu[]           @relation("MenuHierarchy")
+  menuPermissions MenuPermission[]
+
+  @@index([parentId])
+  @@index([sortOrder])
+  @@map("menus")
+}
+
+model MenuPermission {
+  menuId       String   @map("menu_id") @db.Uuid
+  permissionId String   @map("permission_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  menu       Menu       @relation(fields: [menuId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([menuId, permissionId])
+  @@index([permissionId])
+  @@map("menu_permissions")
+}
+
+model BusinessAuditLog {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  actorId       String?  @map("actor_id") @db.Uuid
+  action        String   @db.VarChar(100)
+  resourceType  String   @map("resource_type") @db.VarChar(50)
+  resourceId    String   @map("resource_id") @db.Uuid
+  payloadBefore Json?    @map("payload_before") @db.JsonB
+  payloadAfter  Json?    @map("payload_after") @db.JsonB
+  ipAddress     String?  @map("ip_address") @db.VarChar(45)
+  userAgent     String?  @map("user_agent") @db.VarChar(500)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  actor User? @relation("BusinessAuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([resourceType, resourceId])
+  @@index([actorId])
+  @@index([createdAt(sort: Desc)])
+  @@map("business_audit_logs")
+}
+
+model SecurityEventLog {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String?  @map("user_id") @db.Uuid
+  eventType String   @map("event_type") @db.VarChar(100)
+  severity  String   @default("INFO") @db.VarChar(20)
+  ipAddress String?  @map("ip_address") @db.VarChar(45)
+  userAgent String?  @map("user_agent") @db.VarChar(500)
+  metadata  Json?    @db.JsonB
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User? @relation("SecurityEventUser", fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([eventType, severity])
+  @@index([userId])
+  @@index([createdAt(sort: Desc)])
+  @@map("security_event_logs")
+}
+
+model UserSession {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  tokenFamilyId     String    @map("token_family_id") @db.Uuid
+  refreshTokenHash  String    @unique @map("refresh_token_hash") @db.VarChar(64)
+  userAgent         String?   @map("user_agent") @db.VarChar(500)
+  ipAddress         String?   @map("ip_address") @db.VarChar(45)
+  expiresAt         DateTime  @map("expires_at") @db.Timestamptz(6)
+  absoluteExpiresAt DateTime  @map("absolute_expires_at") @db.Timestamptz(6)
+  revokedAt         DateTime? @map("revoked_at") @db.Timestamptz(6)
+  revokeReason      String?   @map("revoke_reason") @db.VarChar(30)
+  lastUsedAt        DateTime  @default(now()) @map("last_used_at") @db.Timestamptz(6)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation("UserSessions", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([tokenFamilyId, revokedAt])
+  @@index([expiresAt])
+  @@index([absoluteExpiresAt])
+  @@map("user_sessions")
+}
