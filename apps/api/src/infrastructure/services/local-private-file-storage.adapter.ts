@@ -39,8 +39,36 @@ export class StorageOperationException extends Error {
   }
 }
 
+export interface LocalStorageFsOps {
+  readonly lstat: typeof fs.lstat;
+  readonly realpath: typeof fs.realpath;
+  readonly mkdir: typeof fs.mkdir;
+  readonly open: typeof fs.open;
+  readonly link: typeof fs.link;
+  readonly unlink: typeof fs.unlink;
+  readonly readFile: typeof fs.readFile;
+}
+
+const DEFAULT_FS_OPS: LocalStorageFsOps = {
+  lstat: fs.lstat,
+  realpath: fs.realpath,
+  mkdir: fs.mkdir,
+  open: fs.open,
+  link: fs.link,
+  unlink: fs.unlink,
+  readFile: fs.readFile,
+};
+
+function normalizePathForCompare(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 function isContainedPath(canonicalRoot: string, candidatePath: string): boolean {
-  const rel = path.relative(canonicalRoot, candidatePath);
+  const rel = path.relative(
+    normalizePathForCompare(canonicalRoot),
+    normalizePathForCompare(candidatePath),
+  );
   return (
     rel.length > 0 &&
     !rel.startsWith('..') &&
@@ -52,8 +80,15 @@ function isContainedPath(canonicalRoot: string, candidatePath: string): boolean 
  * Laravel-inspired private local filesystem storage adapter implementing `IFileStoragePort`.
  * - Default root: `<repository-root>/storage/app/private` (configurable via `FILE_STORAGE_ROOT`).
  * - Stores relative UUID-based storage keys (`quarantine/resumes/<uuid>.<ext>`).
+ * - Validates nearest existing ancestors via `lstat` + `realpath` BEFORE creating missing
+ *   directory segments one-by-one (no blind recursive `mkdir` through symlinks/junctions).
  * - Uses create-exclusive (`wx`) writes, canonical `realpath` + `lstat` containment checks,
- *   partial-write cleanup, and idempotent safe deletion.
+ *   ownership-tracked partial-write/promotion compensation, and idempotent safe deletion.
+ *
+ * Residual TOCTOU note: Node.js `fs/promises` does not expose portable `openat`/`O_NOFOLLOW`
+ * directory-descriptor syscalls across Windows and POSIX; therefore, directory validation
+ * occurs before and after mutation and file creation uses `wx` exclusive creation, while
+ * OS-level filesystem permissions remain an essential defense-in-depth layer.
  */
 @Injectable()
 export class LocalPrivateFileStorageAdapter
@@ -62,16 +97,21 @@ export class LocalPrivateFileStorageAdapter
   private readonly logger = new Logger(LocalPrivateFileStorageAdapter.name);
   private storageRoot: string | null = null;
   private uuidFactory: () => string = randomUUID;
+  private fsOps: LocalStorageFsOps = DEFAULT_FS_OPS;
 
   public static withCustomRoot(
     storageRoot: string,
     uuidFactory: () => string = randomUUID,
+    fsOpsOverrides?: Partial<LocalStorageFsOps>,
   ): LocalPrivateFileStorageAdapter {
     const adapter = new LocalPrivateFileStorageAdapter();
     adapter.storageRoot = resolveFileStorageRoot({
       FILE_STORAGE_ROOT: storageRoot,
     });
     adapter.uuidFactory = uuidFactory;
+    if (fsOpsOverrides) {
+      adapter.fsOps = { ...DEFAULT_FS_OPS, ...fsOpsOverrides };
+    }
     return adapter;
   }
 
@@ -88,36 +128,157 @@ export class LocalPrivateFileStorageAdapter
 
   /**
    * Idempotently initializes `<root>/quarantine/resumes` and `<root>/clean/resumes`
-   * with restrictive POSIX permissions (0750) and verifies no symlink/junction escapes.
+   * with restrictive POSIX permissions (0750).
+   * Validates existing ancestors BEFORE creating any missing segments one-by-one,
+   * rejecting symlinks, Windows junctions, non-directory components, and root escapes.
    */
   public async initializeDirectories(): Promise<void> {
     const root = this.getConfiguredRoot();
-    const dirsToCreate = [
-      root,
-      path.join(root, 'quarantine'),
-      path.join(root, 'quarantine', 'resumes'),
-      path.join(root, 'clean'),
-      path.join(root, 'clean', 'resumes'),
+
+    // Re-validate root canonical configuration before any filesystem mutation
+    resolveFileStorageRoot({ FILE_STORAGE_ROOT: root });
+
+    const canonicalRoot = await this.ensureSafeDirectoryChain(root);
+
+    const requiredRelativeChains: ReadonlyArray<readonly string[]> = [
+      ['quarantine', 'resumes'],
+      ['clean', 'resumes'],
     ];
 
-    for (const dir of dirsToCreate) {
-      await fs.mkdir(dir, { recursive: true, mode: 0o750 });
+    for (const segments of requiredRelativeChains) {
+      let currentDir = canonicalRoot;
+      for (const segment of segments) {
+        const nextDir = path.join(currentDir, segment);
+        currentDir = await this.ensureSafeChildDirectory(
+          nextDir,
+          canonicalRoot,
+        );
+      }
+    }
+  }
+
+  private async ensureSafeDirectoryChain(targetDir: string): Promise<string> {
+    const resolvedTarget = path.resolve(targetDir);
+    const missingSegments: string[] = [];
+    let cursor = resolvedTarget;
+
+    // 1. Walk upward to locate the nearest existing ancestor WITHOUT mutating anything
+    let foundExistingAncestor = false;
+    for (let depth = 0; depth < 64; depth += 1) {
+      try {
+        const stat = await this.fsOps.lstat(cursor);
+        if (stat.isSymbolicLink() || !stat.isDirectory()) {
+          throw new StorageContainmentException(
+            'Storage root or existing ancestor is a symbolic link, junction, or non-directory.',
+          );
+        }
+        foundExistingAncestor = true;
+        break;
+      } catch (error) {
+        if (error instanceof StorageContainmentException) {
+          throw error;
+        }
+        const errCode = (error as NodeJS.ErrnoException | undefined)?.code;
+        if (errCode === 'ENOENT') {
+          const parent = path.dirname(cursor);
+          if (parent === cursor) {
+            throw new StorageContainmentException(
+              'Unable to locate an existing safe ancestor for the private storage root.',
+            );
+          }
+          missingSegments.push(path.basename(cursor));
+          cursor = parent;
+          continue;
+        }
+        throw new StorageOperationException(
+          'Failed to inspect private storage directory ancestor.',
+        );
+      }
+    }
+    if (!foundExistingAncestor) {
+      throw new StorageContainmentException(
+        'Private storage root exceeds maximum ancestor resolution depth.',
+      );
     }
 
-    const canonicalRoot = await this.assertSafeDirectory(root);
-    for (const sub of [
-      path.join(root, 'quarantine'),
-      path.join(root, 'quarantine', 'resumes'),
-      path.join(root, 'clean'),
-      path.join(root, 'clean', 'resumes'),
-    ]) {
-      const canonicalSub = await this.assertSafeDirectory(sub);
-      if (!isContainedPath(canonicalRoot, canonicalSub)) {
+    // 2. Canonicalize the validated nearest existing ancestor
+    let currentCanonical: string;
+    try {
+      currentCanonical = await this.fsOps.realpath(cursor);
+    } catch {
+      throw new StorageOperationException(
+        'Failed to resolve canonical path for private storage ancestor.',
+      );
+    }
+
+    // 3. Create missing segments one-by-one (non-recursive) and revalidate each segment
+    for (let i = missingSegments.length - 1; i >= 0; i -= 1) {
+      const segment = missingSegments[i];
+      if (!segment) {
+        continue;
+      }
+      const nextDir = path.join(currentCanonical, segment);
+      currentCanonical = await this.ensureSafeChildDirectory(
+        nextDir,
+        currentCanonical,
+      );
+    }
+
+    // 4. Final post-creation identity verification
+    return this.assertSafeDirectory(resolvedTarget);
+  }
+
+  private async ensureSafeChildDirectory(
+    dirPath: string,
+    expectedCanonicalParent: string,
+  ): Promise<string> {
+    // Check if it already exists BEFORE attempting mkdir
+    try {
+      const existingStat = await this.fsOps.lstat(dirPath);
+      if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
+        throw new StorageContainmentException(
+          'Storage directory component is a symbolic link, junction, or non-directory.',
+        );
+      }
+      const canonicalExisting = await this.fsOps.realpath(dirPath);
+      if (!isContainedPath(expectedCanonicalParent, canonicalExisting)) {
         throw new StorageContainmentException(
           'Storage subdirectory escaped the configured private storage root.',
         );
       }
+      return canonicalExisting;
+    } catch (error) {
+      if (error instanceof StorageContainmentException) {
+        throw error;
+      }
+      const errCode = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (errCode !== 'ENOENT') {
+        throw new StorageOperationException(
+          'Failed to inspect private storage subdirectory.',
+        );
+      }
     }
+
+    // Create single directory level (non-recursive) — handle concurrent EEXIST safely
+    try {
+      await this.fsOps.mkdir(dirPath, { recursive: false, mode: 0o750 });
+    } catch (error) {
+      const errCode = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (errCode !== 'EEXIST') {
+        throw new StorageOperationException(
+          'Failed to create private storage subdirectory.',
+        );
+      }
+    }
+
+    // Revalidate created/concurrently-created directory identity and containment
+    const canonicalCreated = await this.assertSafeDirectory(dirPath);
+    if (!isContainedPath(expectedCanonicalParent, canonicalCreated)) {
+      throw new StorageContainmentException(
+        'Storage subdirectory escaped the configured private storage root.',
+      );
+    }
+    return canonicalCreated;
   }
 
   public async saveToQuarantine(
@@ -154,7 +315,7 @@ export class LocalPrivateFileStorageAdapter
     let fileCreatedByThisCall = false;
 
     try {
-      handle = await fs.open(targetPath, 'wx', 0o640);
+      handle = await this.fsOps.open(targetPath, 'wx', 0o640);
       fileCreatedByThisCall = true;
 
       let totalWritten = 0;
@@ -198,10 +359,10 @@ export class LocalPrivateFileStorageAdapter
       }
       if (fileCreatedByThisCall) {
         try {
-          await fs.unlink(targetPath);
+          await this.fsOps.unlink(targetPath);
         } catch {
           this.logger.warn(
-            `Partial quarantine file cleanup failed for key ${storageKey}; manual/reaper recovery required.`,
+            `Partial quarantine file cleanup failed for key "${storageKey}"; manual/reaper recovery required.`,
           );
         }
       }
@@ -223,6 +384,18 @@ export class LocalPrivateFileStorageAdapter
     }
   }
 
+  /**
+   * Promotes a validated quarantine file to clean storage without overwriting an existing destination.
+   * Ownership and failure contract:
+   * - Uses atomic `link(source, dest)` (fails with `EEXIST` if destination already exists; never overwrites).
+   * - Tracks `destCreatedByThisCall` so pre-existing destinations owned by other operations are NEVER unlinked.
+   * - If `unlink(source)` fails after `dest` was created by this call:
+   *   - Confirms `source` still exists via `lstat(source)` before compensating, so the only remaining valid file
+   *     is NEVER deleted.
+   *   - If `source` is confirmed present, unlinks only the newly created `dest`.
+   *   - If `source` state is ambiguous or compensation fails, preserves the original error and logs a sanitized
+   *     diagnostic (relative storage keys only; no absolute paths or candidate PII) for manual/reaper recovery.
+   */
   public async moveToClean(quarantineKey: string): Promise<string> {
     if (!quarantineKey.startsWith(`${QUARANTINE_RESUMES_PREFIX}/`)) {
       throw new StorageContainmentException(
@@ -233,7 +406,22 @@ export class LocalPrivateFileStorageAdapter
     await this.initializeDirectories();
 
     const sourcePath = await this.resolveContainedTargetPath(quarantineKey);
-    const sourceStat = await fs.lstat(sourcePath);
+
+    let sourceStat;
+    try {
+      sourceStat = await this.fsOps.lstat(sourcePath);
+    } catch (error) {
+      const errCode = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (errCode === 'ENOENT') {
+        throw new StorageOperationException(
+          'Quarantine source file does not exist.',
+        );
+      }
+      throw new StorageOperationException(
+        'Failed to inspect quarantine source file.',
+      );
+    }
+
     if (sourceStat.isSymbolicLink() || !sourceStat.isFile()) {
       throw new StorageContainmentException(
         'Quarantine source is not a regular file.',
@@ -244,10 +432,37 @@ export class LocalPrivateFileStorageAdapter
     const cleanKey = `${CLEAN_RESUMES_PREFIX}/${fileName}`;
     const destPath = await this.resolveContainedTargetPath(cleanKey);
 
+    // Reject unsafe destination (e.g. symlink or directory already placed at destPath)
     try {
-      await fs.link(sourcePath, destPath);
-      await fs.unlink(sourcePath);
-      return cleanKey;
+      const existingDestStat = await this.fsOps.lstat(destPath);
+      if (existingDestStat.isSymbolicLink() || !existingDestStat.isFile()) {
+        throw new StorageContainmentException(
+          'Destination clean storage path is a symbolic link or non-file.',
+        );
+      }
+      throw new StorageOperationException(
+        'Destination clean storage key already exists.',
+      );
+    } catch (error) {
+      if (
+        error instanceof StorageContainmentException ||
+        error instanceof StorageOperationException
+      ) {
+        throw error;
+      }
+      const errCode = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (errCode !== 'ENOENT') {
+        throw new StorageOperationException(
+          'Failed to inspect destination clean storage path.',
+        );
+      }
+    }
+
+    let destCreatedByThisCall = false;
+
+    try {
+      await this.fsOps.link(sourcePath, destPath);
+      destCreatedByThisCall = true;
     } catch (error) {
       const errCode = (error as NodeJS.ErrnoException | undefined)?.code;
       if (errCode === 'EEXIST') {
@@ -256,8 +471,44 @@ export class LocalPrivateFileStorageAdapter
         );
       }
       throw new StorageOperationException(
-        'Failed to move file from quarantine to clean storage.',
+        'Failed to create destination link in clean storage.',
       );
+    }
+
+    try {
+      await this.fsOps.unlink(sourcePath);
+      return cleanKey;
+    } catch {
+      const primaryError = new StorageOperationException(
+        'Failed to remove quarantine source file after creating clean storage link.',
+      );
+
+      if (destCreatedByThisCall) {
+        // Confirm source still exists before compensating so we NEVER delete the only remaining valid file
+        let sourceStillPresent = false;
+        try {
+          const checkStat = await this.fsOps.lstat(sourcePath);
+          sourceStillPresent = !checkStat.isSymbolicLink() && checkStat.isFile();
+        } catch {
+          sourceStillPresent = false;
+        }
+
+        if (sourceStillPresent) {
+          try {
+            await this.fsOps.unlink(destPath);
+          } catch {
+            this.logger.warn(
+              `Promotion compensation failed: unable to unlink newly created clean key "${cleanKey}" while quarantine key "${quarantineKey}" remains; manual reconciliation required.`,
+            );
+          }
+        } else {
+          this.logger.warn(
+            `Ambiguous promotion outcome: unable to verify quarantine key "${quarantineKey}" after unlink failure; preserving clean key "${cleanKey}" to avoid data loss; manual reconciliation required.`,
+          );
+        }
+      }
+
+      throw primaryError;
     }
   }
 
@@ -266,13 +517,13 @@ export class LocalPrivateFileStorageAdapter
     const targetPath = await this.resolveContainedTargetPath(storageKey);
 
     try {
-      const stat = await fs.lstat(targetPath);
+      const stat = await this.fsOps.lstat(targetPath);
       if (stat.isSymbolicLink() || !stat.isFile()) {
         throw new StorageContainmentException(
           'Refusing to delete a non-file or symbolic link target.',
         );
       }
-      await fs.unlink(targetPath);
+      await this.fsOps.unlink(targetPath);
     } catch (error) {
       if (error instanceof StorageContainmentException) {
         throw error;
@@ -314,7 +565,7 @@ export class LocalPrivateFileStorageAdapter
     this.assertValidStorageKey(storageKey);
     const targetPath = await this.resolveContainedTargetPath(storageKey);
 
-    const stat = await fs.lstat(targetPath);
+    const stat = await this.fsOps.lstat(targetPath);
     if (stat.isSymbolicLink() || !stat.isFile()) {
       throw new StorageContainmentException(
         'Refusing to read a symbolic link or non-regular file.',
@@ -326,7 +577,7 @@ export class LocalPrivateFileStorageAdapter
       );
     }
 
-    const buf = await fs.readFile(targetPath);
+    const buf = await this.fsOps.readFile(targetPath);
     return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
   }
 
@@ -339,13 +590,13 @@ export class LocalPrivateFileStorageAdapter
   }
 
   private async assertSafeDirectory(dirPath: string): Promise<string> {
-    const stat = await fs.lstat(dirPath);
+    const stat = await this.fsOps.lstat(dirPath);
     if (stat.isSymbolicLink() || !stat.isDirectory()) {
       throw new StorageContainmentException(
         'Storage directory component is a symbolic link or non-directory.',
       );
     }
-    return fs.realpath(dirPath);
+    return this.fsOps.realpath(dirPath);
   }
 
   private async resolveContainedTargetPath(storageKey: string): Promise<string> {

@@ -47,6 +47,7 @@ Sistem harus siap menangani perkiraan 1.000–10.000 pelamar per bulan. Angka in
 | API documentation          | OpenAPI / Swagger                                                                                               |
 | Testing                    | Node Test Runner / Jest / Vitest, Supertest, Playwright                                                         |
 | Package manager            | pnpm (Workspaces)                                                                                               |
+| Node.js Runtime            | Node.js `v24.22.2` (Node.js 24 LTS, `>=24.22.2 <25`, pinned in `.nvmrc`; Decision PO-4B.5-04 supersedes historical Node.js 20 baseline) |
 
 Gunakan versi stabil yang kompatibel pada saat implementasi. Jangan mengunci versi berdasarkan angka lama di dokumen ini; verifikasi dokumentasi resmi dan kompatibilitas dependency sebelum instalasi.
 

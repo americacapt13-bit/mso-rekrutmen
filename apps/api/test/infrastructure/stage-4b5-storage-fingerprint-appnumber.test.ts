@@ -5,6 +5,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { crc32, deflateRawSync } from 'node:zlib';
+import { ApplicationNumber } from '../../src/modules/application/domain';
 import {
   DEFAULT_RELATIVE_STORAGE_ROOT,
   findMonorepoRoot,
@@ -171,18 +172,62 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
       );
     });
 
-    it('should reject invalid, empty, control-char, UNC, public web root, and filesystem root configurations', () => {
+    it('should reject invalid, empty, control-char, UNC, drive-relative, public web root/ancestor, workspace root, and filesystem root configurations', async () => {
       const repoRoot = findMonorepoRoot();
+      assert.throws(() => resolveFileStorageRoot({ FILE_STORAGE_ROOT: '' }));
       assert.throws(() => resolveFileStorageRoot({ FILE_STORAGE_ROOT: '   ' }));
       assert.throws(() =>
         resolveFileStorageRoot({ FILE_STORAGE_ROOT: 'bad\0path' }),
       );
       assert.throws(() =>
+        resolveFileStorageRoot({ FILE_STORAGE_ROOT: 'bad\npath' }),
+      );
+      assert.throws(() =>
         resolveFileStorageRoot({ FILE_STORAGE_ROOT: '\\\\server\\share\\dir' }),
+      );
+      assert.throws(() =>
+        resolveFileStorageRoot({ FILE_STORAGE_ROOT: '//server/share/dir' }),
+      );
+      // Windows drive-relative path rejection (R-03)
+      assert.throws(() =>
+        resolveFileStorageRoot({ FILE_STORAGE_ROOT: 'C:relative\\storage' }),
+      );
+      // Public web directory and subpaths
+      assert.throws(() =>
+        resolveFileStorageRoot({
+          FILE_STORAGE_ROOT: path.join(repoRoot, 'apps', 'web', 'public'),
+        }),
       );
       assert.throws(() =>
         resolveFileStorageRoot({
           FILE_STORAGE_ROOT: path.join(repoRoot, 'apps', 'web', 'public', 'cv'),
+        }),
+      );
+      // Public web ancestors and repository / workspace roots (R-03)
+      assert.throws(() =>
+        resolveFileStorageRoot({ FILE_STORAGE_ROOT: repoRoot }),
+      );
+      assert.throws(() =>
+        resolveFileStorageRoot({ FILE_STORAGE_ROOT: path.join(repoRoot, 'apps') }),
+      );
+      assert.throws(() =>
+        resolveFileStorageRoot({
+          FILE_STORAGE_ROOT: path.join(repoRoot, 'apps', 'web'),
+        }),
+      );
+      assert.throws(() =>
+        resolveFileStorageRoot({
+          FILE_STORAGE_ROOT: path.join(repoRoot, 'apps', 'api'),
+        }),
+      );
+      assert.throws(() =>
+        resolveFileStorageRoot({
+          FILE_STORAGE_ROOT: path.join(repoRoot, 'apps', 'worker'),
+        }),
+      );
+      assert.throws(() =>
+        resolveFileStorageRoot({
+          FILE_STORAGE_ROOT: path.join(repoRoot, 'packages'),
         }),
       );
       assert.throws(() =>
@@ -190,6 +235,64 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
           FILE_STORAGE_ROOT: path.parse(tempTestRoot).root,
         }),
       );
+
+      // Canonical public directory alias rejection via real junction/symlink (R-03)
+      const webPublicDir = path.join(repoRoot, 'apps', 'web', 'public');
+      const webPublicExists = await fs
+        .stat(webPublicDir)
+        .then(() => true)
+        .catch(() => false);
+      if (webPublicExists) {
+        const publicAliasLink = path.join(tempTestRoot, 'alias-to-web-public');
+        await fs.symlink(
+          webPublicDir,
+          publicAliasLink,
+          process.platform === 'win32' ? 'junction' : 'dir',
+        );
+        assert.throws(() =>
+          resolveFileStorageRoot({ FILE_STORAGE_ROOT: publicAliasLink }),
+        );
+        assert.throws(() =>
+          resolveFileStorageRoot({
+            FILE_STORAGE_ROOT: path.join(publicAliasLink, 'nested-private'),
+          }),
+        );
+      }
+
+      // Unsafe parent symlink/junction rejection (R-03)
+      const realTarget = path.join(tempTestRoot, 'real-parent-target');
+      await fs.mkdir(realTarget, { recursive: true });
+      const parentLink = path.join(tempTestRoot, 'symlink-parent');
+      await fs.symlink(
+        realTarget,
+        parentLink,
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      assert.throws(() =>
+        resolveFileStorageRoot({
+          FILE_STORAGE_ROOT: path.join(parentLink, 'child-storage'),
+        }),
+      );
+
+      // Missing safe directory resolution must NOT create directories at resolution time (R-03)
+      const nonExistentSafe = path.join(tempTestRoot, 'not-yet-created-root');
+      assert.strictEqual(
+        resolveFileStorageRoot({ FILE_STORAGE_ROOT: nonExistentSafe }),
+        path.resolve(nonExistentSafe),
+      );
+      await assert.rejects(() => fs.stat(nonExistentSafe));
+
+      // Working-directory independence check (R-03)
+      const originalCwd = process.cwd();
+      try {
+        process.chdir(tempTestRoot);
+        assert.strictEqual(
+          resolveFileStorageRoot({}),
+          path.resolve(repoRoot, DEFAULT_RELATIVE_STORAGE_ROOT),
+        );
+      } finally {
+        process.chdir(originalCwd);
+      }
     });
 
     it('should initialize quarantine/resumes and clean/resumes idempotently and safely under concurrency', async () => {
@@ -202,10 +305,123 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
         adapter.initializeDirectories(),
       ]);
 
+      // Repeated sequential initialization remains idempotent
+      await adapter.initializeDirectories();
+
       const qStat = await fs.stat(path.join(root, 'quarantine', 'resumes'));
       const cStat = await fs.stat(path.join(root, 'clean', 'resumes'));
       assert.strictEqual(qStat.isDirectory(), true);
       assert.strictEqual(cStat.isDirectory(), true);
+    });
+
+    it('should reject symlink/junction roots, parents, subdirectories, non-directory components, and inaccessible directories BEFORE creating any descendants (R-02)', async () => {
+      const outsideTarget = path.join(tempTestRoot, 'r02-outside-target');
+      await fs.mkdir(outsideTarget, { recursive: true });
+      const sentinelFile = path.join(outsideTarget, 'sentinel.txt');
+      await fs.writeFile(sentinelFile, 'UNMODIFIED_SENTINEL', 'utf8');
+
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+
+      // 1. Root itself is a junction/symlink -> rejected with zero child directories created outside
+      const rootLink = path.join(tempTestRoot, 'r02-root-link');
+      await fs.symlink(outsideTarget, rootLink, linkType);
+      assert.throws(() =>
+        LocalPrivateFileStorageAdapter.withCustomRoot(rootLink),
+      );
+      await assert.rejects(() => fs.stat(path.join(outsideTarget, 'quarantine')));
+
+      // 2. Parent directory is a junction/symlink -> rejected with zero child directories created outside
+      const parentLink = path.join(tempTestRoot, 'r02-parent-link');
+      await fs.symlink(outsideTarget, parentLink, linkType);
+      assert.throws(() =>
+        LocalPrivateFileStorageAdapter.withCustomRoot(
+          path.join(parentLink, 'child-root'),
+        ),
+      );
+      await assert.rejects(() => fs.stat(path.join(outsideTarget, 'child-root')));
+
+      // 3. quarantine directory is a junction/symlink -> rejected BEFORE creating quarantine/resumes outside!
+      const qLinkRoot = path.join(tempTestRoot, 'r02-quarantine-link-root');
+      await fs.mkdir(qLinkRoot, { recursive: true });
+      await fs.symlink(
+        outsideTarget,
+        path.join(qLinkRoot, 'quarantine'),
+        linkType,
+      );
+      const qLinkAdapter =
+        LocalPrivateFileStorageAdapter.withCustomRoot(qLinkRoot);
+      await assert.rejects(
+        () => qLinkAdapter.initializeDirectories(),
+        StorageContainmentException,
+      );
+      // Verify NO 'resumes' directory was created inside outsideTarget!
+      await assert.rejects(() => fs.stat(path.join(outsideTarget, 'resumes')));
+
+      // 4. clean directory is a junction/symlink -> rejected BEFORE creating clean/resumes outside!
+      const cLinkRoot = path.join(tempTestRoot, 'r02-clean-link-root');
+      await fs.mkdir(cLinkRoot, { recursive: true });
+      await fs.symlink(outsideTarget, path.join(cLinkRoot, 'clean'), linkType);
+      const cLinkAdapter =
+        LocalPrivateFileStorageAdapter.withCustomRoot(cLinkRoot);
+      await assert.rejects(
+        () => cLinkAdapter.initializeDirectories(),
+        StorageContainmentException,
+      );
+      await assert.rejects(() => fs.stat(path.join(outsideTarget, 'resumes')));
+
+      // 5. clean/resumes is a junction/symlink -> rejected
+      const crLinkRoot = path.join(tempTestRoot, 'r02-clean-resumes-link-root');
+      await fs.mkdir(path.join(crLinkRoot, 'clean'), { recursive: true });
+      await fs.symlink(
+        outsideTarget,
+        path.join(crLinkRoot, 'clean', 'resumes'),
+        linkType,
+      );
+      const crLinkAdapter =
+        LocalPrivateFileStorageAdapter.withCustomRoot(crLinkRoot);
+      await assert.rejects(
+        () => crLinkAdapter.initializeDirectories(),
+        StorageContainmentException,
+      );
+
+      // 6. Existing non-directory component (regular file at 'quarantine') -> rejected
+      const nonDirRoot = path.join(tempTestRoot, 'r02-nondir-root');
+      await fs.mkdir(nonDirRoot, { recursive: true });
+      await fs.writeFile(
+        path.join(nonDirRoot, 'quarantine'),
+        'regular-file',
+        'utf8',
+      );
+      const nonDirAdapter =
+        LocalPrivateFileStorageAdapter.withCustomRoot(nonDirRoot);
+      await assert.rejects(
+        () => nonDirAdapter.initializeDirectories(),
+        StorageContainmentException,
+      );
+
+      // 7. Inaccessible directory (fault-injected EACCES on mkdir) -> fails closed
+      const inaccessibleRoot = path.join(tempTestRoot, 'r02-inaccessible-root');
+      const eaccesAdapter = LocalPrivateFileStorageAdapter.withCustomRoot(
+        inaccessibleRoot,
+        randomUUID,
+        {
+          mkdir: (async () => {
+            const err = new Error('EACCES') as NodeJS.ErrnoException;
+            err.code = 'EACCES';
+            throw err;
+          }) as typeof fs.mkdir,
+        },
+      );
+      await assert.rejects(
+        () => eaccesAdapter.initializeDirectories(),
+        StorageOperationException,
+      );
+
+      // Sentinel file outside root remains completely untouched
+      assert.strictEqual(
+        await fs.readFile(sentinelFile, 'utf8'),
+        'UNMODIFIED_SENTINEL',
+      );
     });
   });
 
@@ -554,12 +770,215 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
         StorageContainmentException,
       );
     });
+
+    it('should handle moveToClean collisions, destination failures, source unlink failures, compensation, failed compensation, ambiguous outcomes, and sentinel preservation (R-07)', async () => {
+      const root = path.join(tempTestRoot, 'r07-promotion');
+      const baseAdapter = LocalPrivateFileStorageAdapter.withCustomRoot(root);
+      await baseAdapter.initializeDirectories();
+
+      // Sentinel files in quarantine and clean that MUST remain completely unchanged
+      const sentinelQKey = `quarantine/resumes/${randomUUID()}.pdf`;
+      const sentinelCKey = `clean/resumes/${randomUUID()}.pdf`;
+      const sentinelQPath = path.join(root, ...sentinelQKey.split('/'));
+      const sentinelCPath = path.join(root, ...sentinelCKey.split('/'));
+      await fs.writeFile(sentinelQPath, 'SENTINEL_Q', 'utf8');
+      await fs.writeFile(sentinelCPath, 'SENTINEL_C', 'utf8');
+
+      // 1. Missing source rejected
+      await assert.rejects(
+        () => baseAdapter.moveToClean(`quarantine/resumes/${randomUUID()}.pdf`),
+        StorageOperationException,
+      );
+
+      // 2. Destination collision leaves existing clean file untouched
+      const collideId = randomUUID();
+      const collideQKey = `quarantine/resumes/${collideId}.pdf`;
+      const collideCKey = `clean/resumes/${collideId}.pdf`;
+      await fs.writeFile(
+        path.join(root, ...collideQKey.split('/')),
+        'NEW_SOURCE_BYTES',
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(root, ...collideCKey.split('/')),
+        'PRE_EXISTING_CLEAN_BYTES',
+        'utf8',
+      );
+      await assert.rejects(
+        () => baseAdapter.moveToClean(collideQKey),
+        StorageOperationException,
+      );
+      assert.strictEqual(
+        await fs.readFile(path.join(root, ...collideCKey.split('/')), 'utf8'),
+        'PRE_EXISTING_CLEAN_BYTES',
+      );
+      assert.strictEqual(
+        await fs.readFile(path.join(root, ...collideQKey.split('/')), 'utf8'),
+        'NEW_SOURCE_BYTES',
+      );
+
+      // 3. Unsafe destination (directory placed at clean target) rejected
+      const unsafeDestId = randomUUID();
+      const unsafeDestQKey = `quarantine/resumes/${unsafeDestId}.pdf`;
+      const unsafeDestCPath = path.join(
+        root,
+        'clean',
+        'resumes',
+        `${unsafeDestId}.pdf`,
+      );
+      await fs.writeFile(
+        path.join(root, ...unsafeDestQKey.split('/')),
+        'SOURCE_BYTES',
+        'utf8',
+      );
+      await fs.mkdir(unsafeDestCPath);
+      await assert.rejects(
+        () => baseAdapter.moveToClean(unsafeDestQKey),
+        StorageContainmentException,
+      );
+
+      // 4. Destination creation failure (fault-injected link EIO) leaves source intact
+      const linkFailId = randomUUID();
+      const linkFailQKey = `quarantine/resumes/${linkFailId}.pdf`;
+      await fs.writeFile(
+        path.join(root, ...linkFailQKey.split('/')),
+        'LINK_FAIL_BYTES',
+        'utf8',
+      );
+      const linkFailAdapter = LocalPrivateFileStorageAdapter.withCustomRoot(
+        root,
+        randomUUID,
+        {
+          link: (async () => {
+            const err = new Error('EIO') as NodeJS.ErrnoException;
+            err.code = 'EIO';
+            throw err;
+          }) as typeof fs.link,
+        },
+      );
+      await assert.rejects(
+        () => linkFailAdapter.moveToClean(linkFailQKey),
+        StorageOperationException,
+      );
+      assert.strictEqual(
+        await fs.readFile(path.join(root, ...linkFailQKey.split('/')), 'utf8'),
+        'LINK_FAIL_BYTES',
+      );
+
+      // 5. Source removal failure triggers successful compensation (newly created dest unlinked, source intact)
+      const compOkId = randomUUID();
+      const compOkQKey = `quarantine/resumes/${compOkId}.pdf`;
+      const compOkQPath = path.join(root, ...compOkQKey.split('/'));
+      const compOkCPath = path.join(root, 'clean', 'resumes', `${compOkId}.pdf`);
+      await fs.writeFile(compOkQPath, 'COMP_OK_BYTES', 'utf8');
+      const compOkAdapter = LocalPrivateFileStorageAdapter.withCustomRoot(
+        root,
+        randomUUID,
+        {
+          unlink: (async (target: Parameters<typeof fs.unlink>[0]) => {
+            if (path.resolve(String(target)) === path.resolve(compOkQPath)) {
+              const err = new Error('EBUSY') as NodeJS.ErrnoException;
+              err.code = 'EBUSY';
+              throw err;
+            }
+            return fs.unlink(target);
+          }) as typeof fs.unlink,
+        },
+      );
+      await assert.rejects(
+        () => compOkAdapter.moveToClean(compOkQKey),
+        StorageOperationException,
+      );
+      // Newly created clean destination must have been compensated (removed), source intact
+      await assert.rejects(() => fs.stat(compOkCPath));
+      assert.strictEqual(await fs.readFile(compOkQPath, 'utf8'), 'COMP_OK_BYTES');
+
+      // 6. Failed compensation preserves original StorageOperationException
+      const compFailId = randomUUID();
+      const compFailQKey = `quarantine/resumes/${compFailId}.pdf`;
+      const compFailQPath = path.join(root, ...compFailQKey.split('/'));
+      const compFailCPath = path.join(
+        root,
+        'clean',
+        'resumes',
+        `${compFailId}.pdf`,
+      );
+      await fs.writeFile(compFailQPath, 'COMP_FAIL_BYTES', 'utf8');
+      const compFailAdapter = LocalPrivateFileStorageAdapter.withCustomRoot(
+        root,
+        randomUUID,
+        {
+          unlink: (async () => {
+            const err = new Error('EPERM') as NodeJS.ErrnoException;
+            err.code = 'EPERM';
+            throw err;
+          }) as typeof fs.unlink,
+        },
+      );
+      await assert.rejects(
+        () => compFailAdapter.moveToClean(compFailQKey),
+        (err: unknown) =>
+          err instanceof StorageOperationException &&
+          err.message.includes('Failed to remove quarantine source file'),
+      );
+      // Both remain for manual reconciliation
+      assert.strictEqual(await fs.readFile(compFailQPath, 'utf8'), 'COMP_FAIL_BYTES');
+      assert.strictEqual(await fs.readFile(compFailCPath, 'utf8'), 'COMP_FAIL_BYTES');
+
+      // 7. Ambiguous outcome: source disappears before compensation check -> MUST NOT delete the only remaining valid file!
+      const ambigId = randomUUID();
+      const ambigQKey = `quarantine/resumes/${ambigId}.pdf`;
+      const ambigQPath = path.join(root, ...ambigQKey.split('/'));
+      const ambigCPath = path.join(root, 'clean', 'resumes', `${ambigId}.pdf`);
+      await fs.writeFile(ambigQPath, 'AMBIGUOUS_BYTES', 'utf8');
+      const ambigAdapter = LocalPrivateFileStorageAdapter.withCustomRoot(
+        root,
+        randomUUID,
+        {
+          unlink: (async (target: Parameters<typeof fs.unlink>[0]) => {
+            if (path.resolve(String(target)) === path.resolve(ambigQPath)) {
+              // Simulate source actually unlinked externally/concurrently, then error returned
+              await fs.unlink(target);
+              const err = new Error('EIO_AFTER_UNLINK') as NodeJS.ErrnoException;
+              err.code = 'EIO';
+              throw err;
+            }
+            return fs.unlink(target);
+          }) as typeof fs.unlink,
+        },
+      );
+      await assert.rejects(
+        () => ambigAdapter.moveToClean(ambigQKey),
+        StorageOperationException,
+      );
+      // Clean destination MUST be preserved because source is gone (only remaining valid copy)
+      assert.strictEqual(await fs.readFile(ambigCPath, 'utf8'), 'AMBIGUOUS_BYTES');
+
+      // 8. Repeated promotion attempt after successful promotion fails cleanly
+      const repeatId = randomUUID();
+      const repeatQKey = `quarantine/resumes/${repeatId}.pdf`;
+      await fs.writeFile(
+        path.join(root, ...repeatQKey.split('/')),
+        'REPEAT_BYTES',
+        'utf8',
+      );
+      const promotedKey = await baseAdapter.moveToClean(repeatQKey);
+      assert.strictEqual(promotedKey, `clean/resumes/${repeatId}.pdf`);
+      await assert.rejects(
+        () => baseAdapter.moveToClean(repeatQKey),
+        StorageOperationException,
+      );
+
+      // Sentinel files remain completely unchanged
+      assert.strictEqual(await fs.readFile(sentinelQPath, 'utf8'), 'SENTINEL_Q');
+      assert.strictEqual(await fs.readFile(sentinelCPath, 'utf8'), 'SENTINEL_C');
+    });
   });
 
   describe('D. Checksum & RFC 8785 Canonical Request Fingerprint', () => {
     const fingerprintService = new Rfc8785RequestFingerprintService();
 
-    it('should match known SHA-256 vectors and official RFC 8785 JCS canonicalization vectors', () => {
+    it('should match known SHA-256 vectors, IEEE CRC32 vector, and official RFC 8785 JCS canonicalization vectors', () => {
       assert.strictEqual(
         computeSha256Hex(new Uint8Array(0)),
         'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
@@ -569,16 +988,111 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
         'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
       );
 
+      // Native Node.js 24 CRC32 known IEEE 802.3 test vector ("123456789" -> 0xcbf43926) (R-05)
+      assert.strictEqual(typeof crc32, 'function');
+      assert.strictEqual(crc32(Buffer.from('123456789', 'ascii')), 0xcbf43926);
+
       // RFC 8785 Section 3.2.3 key sorting & number serialization (-0 -> 0)
       assert.strictEqual(
         canonicalizeRfc8785({ b: -0, a: 1, '\u20ac': 'Euro', '\r': 'CR' }),
         '{"\\r":"CR","a":1,"b":0,"€":"Euro"}',
       );
+      assert.strictEqual(
+        canonicalizeRfc8785({ nested: { z: [true, false, null], a: 'ok' } }),
+        '{"nested":{"a":"ok","z":[true,false,null]}}',
+      );
 
       // Invalid canonical inputs fail safely
       assert.throws(() => canonicalizeRfc8785({ x: Number.NaN }));
+      assert.throws(() => canonicalizeRfc8785({ x: Number.POSITIVE_INFINITY }));
       assert.throws(() => canonicalizeRfc8785({ x: undefined }));
       assert.throws(() => canonicalizeRfc8785({ x: BigInt(1) }));
+      assert.throws(() => canonicalizeRfc8785({ x: '\uD800' })); // lone high surrogate
+      assert.throws(() => canonicalizeRfc8785({ x: new Date() })); // non-plain object
+      const circular: Record<string, unknown> = {};
+      circular.self = circular;
+      assert.throws(() => canonicalizeRfc8785(circular));
+    });
+
+    it('should enforce strict boolean privacyConsent and resumeContent/resumeSha256 consistency (R-04)', () => {
+      const resumeBytes = Buffer.from('%PDF-1.7\nStrict Check\n%%EOF\n');
+      const resumeSha256 = computeSha256Hex(resumeBytes);
+      const base = {
+        vacancyId: '00000000-0000-4000-8000-000000000001',
+        candidateName: 'Jane Doe',
+        candidateEmail: 'jane@example.com',
+        candidatePhone: '+628123456789',
+        coverLetter: 'Hello',
+        privacyPolicyVersion: 'v1.0',
+      };
+
+      // Valid boolean true vs false produce distinct hashes
+      const fpTrue = fingerprintService.computePublicApplicationFingerprint({
+        ...base,
+        privacyConsent: true,
+        resumeSha256,
+      });
+      const fpFalse = fingerprintService.computePublicApplicationFingerprint({
+        ...base,
+        privacyConsent: false,
+        resumeSha256,
+      });
+      assert.notStrictEqual(fpTrue, fpFalse);
+
+      // Invalid runtime consent values MUST be rejected (no Boolean() coercion)
+      for (const badConsent of [
+        'true',
+        'false',
+        1,
+        0,
+        null,
+        undefined,
+        {},
+        [],
+      ]) {
+        assert.throws(() =>
+          fingerprintService.computePublicApplicationFingerprint({
+            ...base,
+            privacyConsent: badConsent as unknown as boolean,
+            resumeSha256,
+          }),
+        );
+      }
+
+      // Matching resumeContent + resumeSha256 succeeds and equals bytes-only hash
+      const fpBoth = fingerprintService.computePublicApplicationFingerprint({
+        ...base,
+        privacyConsent: true,
+        resumeContent: resumeBytes,
+        resumeSha256,
+      });
+      assert.strictEqual(fpBoth, fpTrue);
+
+      // Conflicting resumeContent + resumeSha256 MUST be rejected
+      assert.throws(() =>
+        fingerprintService.computePublicApplicationFingerprint({
+          ...base,
+          privacyConsent: true,
+          resumeContent: resumeBytes,
+          resumeSha256: 'a'.repeat(64),
+        }),
+      );
+
+      // Invalid digest format (uppercase, wrong length) and empty bytes rejected
+      assert.throws(() =>
+        fingerprintService.computePublicApplicationFingerprint({
+          ...base,
+          privacyConsent: true,
+          resumeSha256: resumeSha256.toUpperCase(),
+        }),
+      );
+      assert.throws(() =>
+        fingerprintService.computePublicApplicationFingerprint({
+          ...base,
+          privacyConsent: true,
+          resumeContent: new Uint8Array(0),
+        }),
+      );
     });
 
     it('should produce stable fingerprints for semantically identical submissions and change on any semantic field or file byte change', async () => {
@@ -685,6 +1199,24 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
         fixedGen.generate(new Date('2026-12-03T10:00:00Z')).getValue(),
         'MSO-261203-AAAAA',
       );
+
+      // R-06: Legacy fixed-suffix ApplicationNumber.generate() helper must not exist
+      assert.strictEqual('generate' in ApplicationNumber, false);
+
+      // Production generator does not return a fixed suffix across samples
+      const samples = new Set<string>();
+      for (let i = 0; i < 10; i += 1) {
+        samples.add(gen.generate(new Date('2026-12-03T10:00:00Z')).getValue());
+      }
+      assert.ok(samples.size > 1);
+
+      // Invalid date rejected
+      assert.throws(() => gen.generate(new Date('invalid')));
+
+      // Historical APP-YYYYMMDD-XXXXX number remains safely rehydratable
+      const legacy = ApplicationNumber.create('APP-20260115-X9Y8Z');
+      assert.strictEqual(legacy.isLegacyFormat(), true);
+      assert.strictEqual(legacy.isCanonicalMsoFormat(), false);
     });
   });
 });

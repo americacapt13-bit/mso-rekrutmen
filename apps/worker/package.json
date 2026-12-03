@@ -2,6 +2,9 @@
   "name": "@repo/worker",
   "version": "0.0.1",
   "private": true,
+  "engines": {
+    "node": ">=24.22.2 <25"
+  },
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc",

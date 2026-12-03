@@ -101,13 +101,6 @@ export class ApplicationNumber {
     return ApplicationNumber.create(`MSO-${datePart}-${cleanSuffix}`);
   }
 
-  public static generate(
-    date: Date = new Date(),
-    suffix: string = 'A1B2C',
-  ): ApplicationNumber {
-    return ApplicationNumber.fromParts(date, suffix);
-  }
-
   public isCanonicalMsoFormat(): boolean {
     return ApplicationNumber.CANONICAL_MSO_REGEX.test(this.value);
   }

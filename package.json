@@ -19,7 +19,7 @@
     "format:check": "prettier --check \"**/*.{ts,tsx,js,json,md}\""
   },
   "engines": {
-    "node": ">=20.0.0",
+    "node": ">=24.22.2 <25",
     "pnpm": ">=9.0.0"
   },
   "devDependencies": {
