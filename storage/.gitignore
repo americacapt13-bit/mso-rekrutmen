@@ -1,0 +1,3 @@
+# Ignore all runtime storage contents (uploaded resumes, quarantine, clean files)
+*
+!.gitignore

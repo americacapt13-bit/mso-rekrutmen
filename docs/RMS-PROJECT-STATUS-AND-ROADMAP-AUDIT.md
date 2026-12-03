@@ -289,8 +289,9 @@ Terdapat **8 SQL migrations** yang membentuk **16 model** (`schema.prisma`):
 
 - **Stage 4B.3 (Domain/Ports Reconciliation & Additive Migration):** **APPROVED & CLOSED** by Product Owner.
   - Accepted commits: `c44e122784cbf73bdc9452579b94f9e228f36dba` (implementation), `ecfa207234780df473f03d37a9ababfa1209791f` (PostgreSQL verification), `2ec48fa3274b46cdf6f7ace2f48e587398183acd` (review fixes R-01..R-04), `ae9d06af9d089c9fd658e7ba912388a2beeb215a` (controlled migration execution on `mso_recruitment.public`, 10/10 migrations applied).
-- **Stage 4B.4 (Prisma Repository Adapters):** **IMPLEMENTATION COMPLETED — WAITING FOR INDEPENDENT REVIEW**.
-  - Implemented `PrismaCandidateRepository`, `PrismaJobApplicationRepository`, `PrismaApplicationStageHistoryRepository`, `PrismaCandidateDocumentRepository`, `PrismaIdempotencyRepository`, `PrismaEmailOutboxEnqueueRepository`, deterministic advisory lock key helper, DI wiring in `PersistenceModule`, and disposable-schema PostgreSQL integration/concurrency tests.
+- **Stage 4B.4 (Prisma Repository Adapters):** **APPROVED & CLOSED** by Product Owner (commits `0a3ce970b3f74cd9d9d9fc5fdebc2f7936b952eb` and `732e01e101cc653db035aa00b83a3f0c68c9a258`).
+- **Stage 4B.5 (Private Local Storage, Request Fingerprint & Application Number):** **IMPLEMENTATION COMPLETED — WAITING FOR INDEPENDENT REVIEW**.
+  - Implemented `storage.config.ts`, `LocalPrivateFileStorageAdapter`, `ResumeFileValidator` (PDF signature + bounded ZIP/OOXML DOCX validation), `computeSha256Hex`, `canonicalizeRfc8785`, `Rfc8785RequestFingerprintService`, `CryptoApplicationNumberGenerator` (`MSO-YYMMDD-XXXXX`, WIB UTC+7), `ApplicationNumber` VO reconciliation (with historical `APP-YYYYMMDD-XXXXX` compatibility), `.gitignore` + `storage/.gitignore`, and DI wiring in `PersistenceModule`.
 - **Approved Storage Decision (Product Owner):**
   - CV upload (PDF/DOCX, max 5 MiB) remains mandatory.
   - Approved Laravel-inspired private local filesystem storage (`<repository-root>/storage/app/private`, `quarantine/resumes`, `clean/resumes`, `storage/.gitignore`, configurable `FILE_STORAGE_ROOT`, relative storage keys in PostgreSQL).

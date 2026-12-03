@@ -35,3 +35,8 @@ Thumbs.db
 coverage/
 .turbo/
 
+# Private local file storage (uploaded CVs, quarantine, clean files)
+storage/app/private/
+storage/*
+!storage/.gitignore
+

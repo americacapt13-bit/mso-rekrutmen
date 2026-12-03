@@ -309,3 +309,12 @@ The AI agent must:
 - Never run destructive migrations or production data operations without explicit approval.
 - Explain security tradeoffs before introducing authentication or authorization changes.
 - Add tests for both allowed and denied access paths.
+
+---
+
+## 14. Product Owner Amendment — Local Private Storage & Archive Validation (3 December 2026 — Decision PO-4B.5-01)
+
+- **Monorepo Default Storage Root:** Default local private storage root is `<repository-root>/storage/app/private` (`quarantine/resumes/`, `clean/resumes/`), configurable via `FILE_STORAGE_ROOT` (resolved deterministically independent of `process.cwd()`). Runtime storage files are excluded via `.gitignore` and `storage/.gitignore`.
+- **DOCX Archive Safety Thresholds (Stage 4B.5):** Bounded in-memory ZIP/OOXML validation enforces: max `200` entries, max `10 MiB` per entry uncompressed, max `25 MiB` total uncompressed, max `100x` compression expansion ratio (entries > `1 KiB`), max `5 MiB` XML inspection, CRC-32 verification, local-vs-central-directory filename parity, rejection of encrypted/ZIP64/traversal/duplicate/macro (`vbaProject.bin` / `macroEnabled`) entries, and rejection of `<!DOCTYPE`, `<!ENTITY`, and `TargetMode="External"`.
+- **Signature Validation Boundary:** PDF/DOCX validation is format and structural validation only, NOT antivirus scanning. Newly stored files remain `PENDING` in `quarantine/resumes/` until Stage 4F antivirus scanning promotes clean files.
+- **Multi-Instance Note:** Local filesystem storage does not provide shared storage across multiple production servers; multi-instance deployments require a shared persistent volume or an approved object storage adapter behind `IFileStoragePort`.

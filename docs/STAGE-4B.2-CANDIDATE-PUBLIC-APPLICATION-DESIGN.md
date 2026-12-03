@@ -257,3 +257,9 @@ Keputusan produk dan perubahan urutan dependency tercantum pada audit 4B.1.
 Usulan teknis dalam dokumen ini menjadi baseline implementasi setelah review.
 Versi privacy policy merupakan input produk yang masih diperlukan untuk
 memfinalisasi konfigurasi endpoint publik.
+
+## Amandemen Keputusan Product Owner (3 Desember 2026 — Stage 4B.5)
+
+- **Decision PO-4B.5-01 (Local Private Storage):** Penyimpanan CV menggunakan struktur private local filesystem bergaya Laravel di dalam monorepo (`<repository-root>/storage/app/private` dengan `quarantine/resumes/` dan `clean/resumes/`, dapat dikonfigurasi via `FILE_STORAGE_ROOT`, dikecualikan dari Git via `.gitignore` dan `storage/.gitignore`). Object storage eksternal (AWS S3/MinIO) ditangguhkan.
+- **Decision PO-4B.5-02 (Application Number Format):** Format nomor lamaran baru diubah dari `APP-YYYYMMDD-XXXXX` (UTC) menjadi `MSO-YYMMDD-XXXXX` (16 karakter, tanggal `Asia/Jakarta` WIB UTC+7, 5 karakter CSPRNG uppercase `A–Z/0–9` tanpa modulo bias, maksimal 5 percobaan collision). Rehydration format historis `APP-YYYYMMDD-XXXXX` tetap didukung. Timestamp database tetap UTC.
+- **Decision PO-4B.5-03 (Request Fingerprint):** Tetap menggunakan RFC 8785 JCS + SHA-256 internal (tidak diekspos ke publik), dengan `originalFilename` dan metadata volatil dikecualikan dari identitas semantik fingerprint.

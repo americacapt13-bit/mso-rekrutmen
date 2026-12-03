@@ -18,21 +18,58 @@ import {
 
 describe('Application Domain Layer', () => {
   describe('ApplicationNumber Value Object', () => {
-    it('should create valid application number matching APP-YYYYMMDD-XXXXX', () => {
-      const appNum = ApplicationNumber.create('APP-20261111-00001');
-      assert.strictEqual(appNum.getValue(), 'APP-20261111-00001');
+    it('should create valid canonical MSO-YYMMDD-XXXXX application numbers and preserve historical APP-YYYYMMDD-XXXXX rehydration', () => {
+      const msoNum = ApplicationNumber.create('MSO-261203-A7K2P');
+      assert.strictEqual(msoNum.getValue(), 'MSO-261203-A7K2P');
+      assert.strictEqual(msoNum.getValue().length, 16);
+      assert.strictEqual(msoNum.isCanonicalMsoFormat(), true);
+      assert.strictEqual(msoNum.isLegacyFormat(), false);
+
+      const legacyNum = ApplicationNumber.create('APP-20261111-00001');
+      assert.strictEqual(legacyNum.getValue(), 'APP-20261111-00001');
+      assert.strictEqual(legacyNum.isLegacyFormat(), true);
+      assert.strictEqual(legacyNum.isCanonicalMsoFormat(), false);
     });
 
-    it('should construct application number from date and 5-char alphanumeric suffix', () => {
-      const date = new Date(Date.UTC(2026, 10, 11)); // Nov 11, 2026
-      const appNum = ApplicationNumber.fromParts(date, 'K9X2B');
-      assert.strictEqual(appNum.getValue(), 'APP-20261111-K9X2B');
+    it('should construct canonical MSO-YYMMDD-XXXXX from timestamp using Asia/Jakarta (WIB, UTC+7) conversion', () => {
+      assert.strictEqual(
+        ApplicationNumber.fromParts(
+          new Date('2026-12-03T16:59:59Z'),
+          'K9X2B',
+        ).getValue(),
+        'MSO-261203-K9X2B',
+      );
+      assert.strictEqual(
+        ApplicationNumber.fromParts(
+          new Date('2026-12-03T17:00:00Z'),
+          'K9X2B',
+        ).getValue(),
+        'MSO-261204-K9X2B',
+      );
+      assert.strictEqual(
+        ApplicationNumber.fromParts(
+          new Date('2026-12-31T17:00:00Z'),
+          'A7K2P',
+        ).getValue(),
+        'MSO-270101-A7K2P',
+      );
+      assert.strictEqual(
+        ApplicationNumber.fromParts(
+          new Date('2028-02-28T17:00:00Z'),
+          'LEAP1',
+        ).getValue(),
+        'MSO-280229-LEAP1',
+      );
     });
 
-    it('should reject invalid formats', () => {
+    it('should reject invalid formats and impossible calendar dates', () => {
       assert.throws(() => ApplicationNumber.create('INVALID-123'), InvalidApplicationNumberException);
+      assert.throws(() => ApplicationNumber.create('MSO-20261203-A7K2P'), InvalidApplicationNumberException);
+      assert.throws(() => ApplicationNumber.create('MSO-261203-1'), InvalidApplicationNumberException);
+      assert.throws(() => ApplicationNumber.create('MSO-260230-A7K2P'), InvalidApplicationNumberException);
+      assert.throws(() => ApplicationNumber.create('MSO-261301-A7K2P'), InvalidApplicationNumberException);
       assert.throws(() => ApplicationNumber.create('APP-2026-00001'), InvalidApplicationNumberException);
-      assert.throws(() => ApplicationNumber.create('APP-20261111-1'), InvalidApplicationNumberException);
+      assert.throws(() => ApplicationNumber.fromParts(new Date('invalid'), 'A7K2P'), InvalidApplicationNumberException);
     });
   });
 

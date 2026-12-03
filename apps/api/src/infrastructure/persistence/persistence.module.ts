@@ -1,6 +1,7 @@
 import { Global, Module } from '@nestjs/common';
 import { PrismaUnitOfWork } from '../database';
 import {
+  APPLICATION_NUMBER_GENERATOR_PORT,
   APPLICATION_STAGE_HISTORY_REPOSITORY_PORT,
   BUSINESS_AUDIT_LOG_REPOSITORY_PORT,
   CANDIDATE_DOCUMENT_SUBMISSION_REPOSITORY_PORT,
@@ -8,6 +9,7 @@ import {
   CLOCK_PORT,
   DEPARTMENT_REPOSITORY_PORT,
   EMAIL_OUTBOX_ENQUEUER_PORT,
+  FILE_STORAGE_PORT,
   ID_GENERATOR_PORT,
   IDEMPOTENCY_REPOSITORY_PORT,
   JOB_APPLICATION_REPOSITORY_PORT,
@@ -15,6 +17,7 @@ import {
   MENU_REPOSITORY_PORT,
   PASSWORD_HASHER_PORT,
   PERMISSION_REPOSITORY_PORT,
+  REQUEST_FINGERPRINT_SERVICE_PORT,
   ROLE_REPOSITORY_PORT,
   SECURITY_EVENT_LOG_REPOSITORY_PORT,
   TOKEN_SERVICE_PORT,
@@ -43,7 +46,11 @@ import {
 } from '../repositories';
 import {
   Argon2PasswordHasher,
+  CryptoApplicationNumberGenerator,
   CryptoIdGenerator,
+  LocalPrivateFileStorageAdapter,
+  ResumeFileValidator,
+  Rfc8785RequestFingerprintService,
   Rs256TokenService,
   SystemClockAdapter,
 } from '../services';
@@ -104,6 +111,19 @@ import {
     { provide: TOKEN_SERVICE_PORT, useExisting: Rs256TokenService },
     Argon2PasswordHasher,
     { provide: PASSWORD_HASHER_PORT, useExisting: Argon2PasswordHasher },
+    LocalPrivateFileStorageAdapter,
+    { provide: FILE_STORAGE_PORT, useExisting: LocalPrivateFileStorageAdapter },
+    ResumeFileValidator,
+    Rfc8785RequestFingerprintService,
+    {
+      provide: REQUEST_FINGERPRINT_SERVICE_PORT,
+      useExisting: Rfc8785RequestFingerprintService,
+    },
+    CryptoApplicationNumberGenerator,
+    {
+      provide: APPLICATION_NUMBER_GENERATOR_PORT,
+      useExisting: CryptoApplicationNumberGenerator,
+    },
   ],
   exports: [
     UNIT_OF_WORK_PORT,
@@ -127,6 +147,9 @@ import {
     CLOCK_PORT,
     TOKEN_SERVICE_PORT,
     PASSWORD_HASHER_PORT,
+    FILE_STORAGE_PORT,
+    REQUEST_FINGERPRINT_SERVICE_PORT,
+    APPLICATION_NUMBER_GENERATOR_PORT,
     PrismaUserRepository,
     PrismaUserCredentialRepository,
     PrismaUserSessionRepository,
@@ -147,6 +170,10 @@ import {
     SystemClockAdapter,
     Rs256TokenService,
     Argon2PasswordHasher,
+    LocalPrivateFileStorageAdapter,
+    ResumeFileValidator,
+    Rfc8785RequestFingerprintService,
+    CryptoApplicationNumberGenerator,
   ],
 })
 export class PersistenceModule {}

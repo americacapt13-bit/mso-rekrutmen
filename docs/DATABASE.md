@@ -759,3 +759,11 @@ pnpm --filter @repo/api db:studio
    - Periksa kecocokan username dan password database. Pastikan tidak ada karakter khusus yang tidak di-URL-encode jika diperlukan.
 3. **Database Missing**:
    - Pastikan database target telah dibuat (misal via `CREATE DATABASE mso_recruitment;`).
+
+---
+
+## 8. Product Owner Amendment — Application Number Format (3 December 2026 — Decision PO-4B.5-02)
+
+- **Canonical Format for New Applications:** `MSO-YYMMDD-XXXXX` (16 karakter, prefix tetap `MSO`, tanggal `YYMMDD` menggunakan zona waktu `Asia/Jakarta` / WIB UTC+7, dan 5 karakter acak kriptografis uppercase `A-Z0-9` tanpa modulo bias). Contoh: `MSO-261203-A7K2P`.
+- **Historical Compatibility:** Format terdahulu `APP-YYYYMMDD-XXXXX` tetap didukung untuk rehydration data historis tanpa penulisan ulang atau migrasi destruktif. Kolom `job_applications.application_number` (`VARCHAR(50) NOT NULL UNIQUE`) kompatibel penuh dengan kedua format tanpa perubahan skema.
+- **Database Timestamps:** Seluruh kolom timestamp PostgreSQL (`TIMESTAMPTZ(6)`) tetap mengikuti konvensi UTC.

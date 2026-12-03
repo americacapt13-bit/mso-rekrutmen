@@ -34,3 +34,10 @@ export const APPLICATION_STAGE_HISTORY_REPOSITORY_PORT = Symbol.for(
 );
 export const IDEMPOTENCY_REPOSITORY_PORT = Symbol.for('IIdempotencyRepository');
 export const EMAIL_OUTBOX_ENQUEUER_PORT = Symbol.for('IEmailOutboxEnqueuer');
+export const FILE_STORAGE_PORT = Symbol.for('IFileStoragePort');
+export const REQUEST_FINGERPRINT_SERVICE_PORT = Symbol.for(
+  'IRequestFingerprintService',
+);
+export const APPLICATION_NUMBER_GENERATOR_PORT = Symbol.for(
+  'IApplicationNumberGenerator',
+);
