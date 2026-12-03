@@ -1,6 +1,9 @@
 import assert from 'node:assert';
-import { randomUUID } from 'node:crypto';
-import { UserStatus } from '@prisma/client';
+import { execFileSync } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { PrismaClient, UserStatus } from '@prisma/client';
 import {
   PrismaService,
   PrismaUnitOfWork,
@@ -455,4 +458,160 @@ export class FixtureTracker {
       });
     }
   }
+}
+
+const DISPOSABLE_SCHEMA_NAME_REGEX =
+  /^(stage4a5_it|stage4a8_e2e|stage4b4_it)_[0-9a-f]{8}$/;
+const PERMITTED_LOCAL_DB_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+const PERMITTED_LOCAL_DB_ADDRS = new Set([
+  '127.0.0.1/32',
+  '127.0.0.1',
+  '::1/128',
+  '::1',
+]);
+
+function readLocalDatabaseUrl(): string {
+  if (process.env.DATABASE_URL) {
+    return process.env.DATABASE_URL;
+  }
+  const envPath = path.resolve(process.cwd(), '.env');
+  const content = fs.readFileSync(envPath, 'utf-8');
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq === -1) continue;
+    if (trimmed.slice(0, eq).trim() === 'DATABASE_URL') {
+      let val = trimmed.slice(eq + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      return val;
+    }
+  }
+  throw new Error('DATABASE_URL not found in environment or .env');
+}
+
+export interface DisposablePostgresSchema {
+  readonly schemaName: string;
+  readonly databaseUrl: string;
+  verifyClientIsolation(prisma: PrismaService): Promise<void>;
+  drop(): Promise<void>;
+}
+
+/**
+ * Provisions a uniquely named disposable PostgreSQL schema inside local `mso_recruitment`,
+ * applies the existing Prisma migration chain ONLY to that schema, verifies isolation,
+ * and drops the schema in `drop()` with strict ownership guards so `public` stays read-only.
+ */
+export async function createDisposablePostgresSchema(
+  prefix: 'stage4a5_it' | 'stage4a8_e2e' | 'stage4b4_it',
+): Promise<DisposablePostgresSchema> {
+  const schemaName = `${prefix}_${randomBytes(4).toString('hex')}`;
+  assert.ok(
+    DISPOSABLE_SCHEMA_NAME_REGEX.test(schemaName) && schemaName !== 'public',
+    `Refusing non-disposable schema name: ${schemaName}`,
+  );
+
+  const baseUrl = readLocalDatabaseUrl();
+  const parsed = new URL(baseUrl);
+  assert.ok(
+    PERMITTED_LOCAL_DB_HOSTS.has(parsed.hostname),
+    `Refusing non-local database host: ${parsed.hostname}`,
+  );
+  assert.strictEqual(
+    parsed.pathname.replace('/', ''),
+    'mso_recruitment',
+    'Disposable schema harness is restricted to local mso_recruitment database.',
+  );
+
+  parsed.searchParams.set('schema', schemaName);
+  const disposableUrl = parsed.toString();
+
+  const adminClient = new PrismaClient({
+    datasources: { db: { url: baseUrl } },
+  });
+  await adminClient.$connect();
+
+  try {
+    const idRows = await adminClient.$queryRaw<
+      Array<{ db: string; addr: string | null }>
+    >`SELECT current_database() AS db, inet_server_addr()::text AS addr`;
+    assert.strictEqual(idRows[0]?.db, 'mso_recruitment');
+    if (idRows[0]?.addr !== null && idRows[0]?.addr !== undefined) {
+      assert.ok(
+        PERMITTED_LOCAL_DB_ADDRS.has(idRows[0].addr),
+        `Refusing non-local PostgreSQL server address: ${idRows[0].addr}`,
+      );
+    }
+
+    await adminClient.$executeRawUnsafe(`CREATE SCHEMA "${schemaName}"`);
+
+    const npxCmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+    execFileSync(npxCmd, ['prisma', 'migrate', 'deploy'], {
+      cwd: process.cwd(),
+      env: { ...process.env, DATABASE_URL: disposableUrl },
+      stdio: 'pipe',
+      shell: process.platform === 'win32',
+    });
+  } catch (err) {
+    try {
+      await adminClient.$executeRawUnsafe(
+        `DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`,
+      );
+    } finally {
+      await adminClient.$disconnect();
+    }
+    throw err;
+  }
+
+  let dropped = false;
+  return {
+    schemaName,
+    databaseUrl: disposableUrl,
+    async verifyClientIsolation(prisma: PrismaService): Promise<void> {
+      const rows = await prisma.$queryRaw<
+        Array<{ db: string; schema: string; addr: string | null }>
+      >`SELECT current_database() AS db, current_schema() AS schema, inet_server_addr()::text AS addr`;
+      assert.strictEqual(rows[0]?.db, 'mso_recruitment');
+      assert.strictEqual(
+        rows[0]?.schema,
+        schemaName,
+        `Refusing fallback to non-disposable schema "${rows[0]?.schema}" (expected "${schemaName}")`,
+      );
+      assert.notStrictEqual(rows[0]?.schema, 'public');
+      if (rows[0]?.addr !== null && rows[0]?.addr !== undefined) {
+        assert.ok(PERMITTED_LOCAL_DB_ADDRS.has(rows[0].addr));
+      }
+    },
+    async drop(): Promise<void> {
+      if (dropped) {
+        return;
+      }
+      dropped = true;
+      try {
+        assert.ok(
+          DISPOSABLE_SCHEMA_NAME_REGEX.test(schemaName) &&
+            schemaName !== 'public',
+          `Refusing to drop non-disposable schema: ${schemaName}`,
+        );
+        await adminClient.$executeRawUnsafe(
+          `DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`,
+        );
+        const remaining = await adminClient.$queryRaw<
+          Array<{ schema_name: string }>
+        >`SELECT schema_name FROM information_schema.schemata WHERE schema_name = ${schemaName}`;
+        assert.strictEqual(
+          remaining.length,
+          0,
+          `Disposable schema ${schemaName} was not dropped cleanly.`,
+        );
+      } finally {
+        await adminClient.$disconnect();
+      }
+    },
+  };
 }

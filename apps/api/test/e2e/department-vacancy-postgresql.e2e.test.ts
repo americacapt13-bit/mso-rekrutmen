@@ -18,9 +18,10 @@ import { PrismaDepartmentRepository } from '../../src/infrastructure/repositorie
 import { DEPARTMENT_REPOSITORY_PORT } from '../../src/infrastructure/di/port.tokens';
 import {
   createDeferred,
+  createDisposablePostgresSchema,
+  DisposablePostgresSchema,
   withTimeout,
   FixtureTracker,
-  verifyTargetDatabase,
 } from '../integration/postgres-test-harness';
 
 const ALLOWED_ORIGIN = 'http://localhost:3000';
@@ -63,6 +64,7 @@ describe('Stage 4A.8 - Department and Vacancy PostgreSQL HTTP E2E', () => {
   const ownedUserRolePairs: Array<{ userId: string; roleId: string }> = [];
 
   const envKeys = [
+    'DATABASE_URL',
     'NODE_ENV',
     'JWT_PRIVATE_KEY',
     'JWT_PUBLIC_KEY',
@@ -73,6 +75,7 @@ describe('Stage 4A.8 - Department and Vacancy PostgreSQL HTTP E2E', () => {
   ] as const;
   const prevEnv: Record<string, string | undefined> = {};
 
+  let disposableSchema: DisposablePostgresSchema | null = null;
   let app: NestExpressApplication;
   let baseUrl: string;
   let prisma: PrismaService;
@@ -209,6 +212,8 @@ describe('Stage 4A.8 - Department and Vacancy PostgreSQL HTTP E2E', () => {
       publicKeyEncoding: { type: 'spki', format: 'pem' },
       privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
     });
+    disposableSchema = await createDisposablePostgresSchema('stage4a8_e2e');
+    process.env.DATABASE_URL = disposableSchema.databaseUrl;
     process.env.NODE_ENV = 'test';
     process.env.JWT_PRIVATE_KEY = pair.privateKey;
     process.env.JWT_PUBLIC_KEY = pair.publicKey;
@@ -231,7 +236,7 @@ describe('Stage 4A.8 - Department and Vacancy PostgreSQL HTTP E2E', () => {
     prisma = moduleRef.get(PrismaService);
     const hasher = moduleRef.get<Argon2PasswordHasher>(PASSWORD_HASHER_PORT);
 
-    await verifyTargetDatabase(prisma);
+    await disposableSchema.verifyClientIsolation(prisma);
     baseline = await tableCounts();
     departmentRepo = moduleRef.get(DEPARTMENT_REPOSITORY_PORT);
     sharedPasswordHash = await hasher.hash(TEST_PASSWORD);
@@ -287,6 +292,9 @@ describe('Stage 4A.8 - Department and Vacancy PostgreSQL HTTP E2E', () => {
     } finally {
       if (app) {
         await app.close();
+      }
+      if (disposableSchema) {
+        await disposableSchema.drop();
       }
       for (const k of envKeys) {
         if (prevEnv[k] === undefined) {

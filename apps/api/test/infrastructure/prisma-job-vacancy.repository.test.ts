@@ -19,7 +19,8 @@ import {
 import { PrismaJobVacancyRepository } from "../../src/infrastructure/repositories";
 import {
   createDeferred,
-  verifyTargetDatabase,
+  createDisposablePostgresSchema,
+  DisposablePostgresSchema,
   withTimeout,
 } from "../integration/postgres-test-harness";
 
@@ -48,6 +49,7 @@ describe("Stage 4A.5 — PrismaJobVacancyRepository PostgreSQL Integration", () 
   const departmentIds = new Set<string>();
   const userIds = new Set<string>();
   const envKeys = [
+    "DATABASE_URL",
     "NODE_ENV",
     "JWT_PRIVATE_KEY",
     "JWT_PUBLIC_KEY",
@@ -58,6 +60,7 @@ describe("Stage 4A.5 — PrismaJobVacancyRepository PostgreSQL Integration", () 
   ] as const;
   const prevEnv: Record<string, string | undefined> = {};
 
+  let disposableSchema: DisposablePostgresSchema | null = null;
   let prisma: PrismaService;
   let uow: IUnitOfWork;
   let repo: IJobVacancyRepository;
@@ -122,6 +125,8 @@ describe("Stage 4A.5 — PrismaJobVacancyRepository PostgreSQL Integration", () 
       publicKeyEncoding: { type: "spki", format: "pem" },
       privateKeyEncoding: { type: "pkcs8", format: "pem" },
     });
+    disposableSchema = await createDisposablePostgresSchema("stage4a5_it");
+    process.env.DATABASE_URL = disposableSchema.databaseUrl;
     process.env.NODE_ENV = "test";
     process.env.JWT_PRIVATE_KEY = pair.privateKey;
     process.env.JWT_PUBLIC_KEY = pair.publicKey;
@@ -138,7 +143,7 @@ describe("Stage 4A.5 — PrismaJobVacancyRepository PostgreSQL Integration", () 
     repo = moduleRef.get<IJobVacancyRepository>(JOB_VACANCY_REPOSITORY_PORT);
     closeModule = () => moduleRef.close();
 
-    await verifyTargetDatabase(prisma);
+    await disposableSchema.verifyClientIsolation(prisma);
     assert.strictEqual(repo instanceof PrismaJobVacancyRepository, true);
 
     userId = randomUUID();
@@ -170,6 +175,7 @@ describe("Stage 4A.5 — PrismaJobVacancyRepository PostgreSQL Integration", () 
       }
     } finally {
       if (closeModule) await closeModule();
+      if (disposableSchema) await disposableSchema.drop();
       for (const key of envKeys) {
         if (prevEnv[key] === undefined) delete process.env[key];
         else process.env[key] = prevEnv[key];

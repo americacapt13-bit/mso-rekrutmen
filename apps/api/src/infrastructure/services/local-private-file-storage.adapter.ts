@@ -251,42 +251,9 @@ export class LocalPrivateFileStorageAdapter
     }
 
     // 2. Validate EVERY existing ancestor component from filesystem root down to cursor (R-02)
-    const ancestorChain = buildAncestorChain(cursor);
-    for (const component of ancestorChain) {
-      let componentStat;
-      try {
-        componentStat = await this.fsOps.lstat(component);
-      } catch {
-        throw new StorageOperationException(
-          'Failed to inspect private storage directory ancestor chain.',
-        );
-      }
-      if (componentStat.isSymbolicLink() || !componentStat.isDirectory()) {
-        throw new StorageContainmentException(
-          'Storage root ancestor chain contains a symbolic link, junction, or non-directory.',
-        );
-      }
-    }
+    let currentCanonical = await this.assertEntireAncestorChainSafe(cursor);
 
-    // 3. Canonicalize and verify identity of the validated nearest existing ancestor
-    let currentCanonical: string;
-    try {
-      currentCanonical = await this.fsOps.realpath(cursor);
-    } catch {
-      throw new StorageOperationException(
-        'Failed to resolve canonical path for private storage ancestor.',
-      );
-    }
-    if (
-      normalizePathForCompare(currentCanonical) !==
-      normalizePathForCompare(cursor)
-    ) {
-      throw new StorageContainmentException(
-        'Private storage ancestor resolved through a prohibited alias.',
-      );
-    }
-
-    // 4. Create missing segments one-by-one (non-recursive) and revalidate each segment
+    // 3. Create missing segments one-by-one (non-recursive) and revalidate each segment
     for (let i = missingSegments.length - 1; i >= 0; i -= 1) {
       const segment = missingSegments[i];
       if (!segment) {
@@ -717,6 +684,44 @@ export class LocalPrivateFileStorageAdapter
     }
   }
 
+  private async assertEntireAncestorChainSafe(
+    existingDirPath: string,
+  ): Promise<string> {
+    const ancestorChain = buildAncestorChain(existingDirPath);
+    for (const component of ancestorChain) {
+      let componentStat;
+      try {
+        componentStat = await this.fsOps.lstat(component);
+      } catch {
+        throw new StorageOperationException(
+          'Failed to inspect private storage directory ancestor chain.',
+        );
+      }
+      if (componentStat.isSymbolicLink() || !componentStat.isDirectory()) {
+        throw new StorageContainmentException(
+          'Storage root ancestor chain contains a symbolic link, junction, or non-directory.',
+        );
+      }
+    }
+    let canonical: string;
+    try {
+      canonical = await this.fsOps.realpath(existingDirPath);
+    } catch {
+      throw new StorageOperationException(
+        'Failed to resolve canonical path for private storage ancestor.',
+      );
+    }
+    if (
+      normalizePathForCompare(canonical) !==
+      normalizePathForCompare(existingDirPath)
+    ) {
+      throw new StorageContainmentException(
+        'Private storage ancestor resolved through a prohibited alias.',
+      );
+    }
+    return canonical;
+  }
+
   private async assertSafeDirectory(dirPath: string): Promise<string> {
     const stat = await this.fsOps.lstat(dirPath);
     if (stat.isSymbolicLink() || !stat.isDirectory()) {
@@ -731,7 +736,7 @@ export class LocalPrivateFileStorageAdapter
     this.assertValidStorageKey(storageKey);
 
     const root = this.getConfiguredRoot();
-    const canonicalRoot = await this.assertSafeDirectory(root);
+    const canonicalRoot = await this.assertEntireAncestorChainSafe(root);
 
     const [area, subFolder, fileName] = storageKey.split('/');
     if (!area || !subFolder || !fileName) {

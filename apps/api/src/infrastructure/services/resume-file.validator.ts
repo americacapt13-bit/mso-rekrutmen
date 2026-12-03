@@ -16,6 +16,7 @@ export const MAX_DOCX_EXPANSION_RATIO = 100;
 export const MAX_DOCX_EXPANSION_CHECK_MIN_BYTES = 1024;
 export const MAX_DOCX_XML_INSPECTION_BYTES = 5 * 1024 * 1024; // 5 MiB
 export const MAX_DOCX_XML_NESTING_DEPTH = 64;
+export const MAX_DOCX_XML_ELEMENT_COUNT = 50_000;
 
 export type ApprovedResumeExtension = 'pdf' | 'docx';
 
@@ -343,6 +344,9 @@ function verifyLocalHeaderAndComputeRange(
 
   const localFlags = buffer.readUInt16LE(offset + 6);
   const localMethod = buffer.readUInt16LE(offset + 8);
+  const localCrc = buffer.readUInt32LE(offset + 14);
+  const localCompSize = buffer.readUInt32LE(offset + 18);
+  const localUncompSize = buffer.readUInt32LE(offset + 22);
   const localNameLen = buffer.readUInt16LE(offset + 26);
   const localExtraLen = buffer.readUInt16LE(offset + 28);
 
@@ -357,6 +361,40 @@ function verifyLocalHeaderAndComputeRange(
       'INVALID_DOCX_ARCHIVE',
       'DOCX local header compression method does not match central directory.',
     );
+  }
+
+  const hasDataDescriptor = (localFlags & 0x0008) !== 0;
+  if (!hasDataDescriptor) {
+    if (localCrc !== entry.crc32) {
+      throw new ResumeFileValidationException(
+        'INVALID_DOCX_ARCHIVE',
+        'DOCX local header CRC-32 does not match central directory.',
+      );
+    }
+    if (localCompSize !== entry.compressedSize) {
+      throw new ResumeFileValidationException(
+        'INVALID_DOCX_ARCHIVE',
+        'DOCX local header compressed size does not match central directory.',
+      );
+    }
+    if (localUncompSize !== entry.uncompressedSize) {
+      throw new ResumeFileValidationException(
+        'INVALID_DOCX_ARCHIVE',
+        'DOCX local header uncompressed size does not match central directory.',
+      );
+    }
+  } else {
+    // When bit 3 (data descriptor) is set, local header CRC/sizes must be 0 placeholders or match CD
+    if (
+      (localCrc !== 0 && localCrc !== entry.crc32) ||
+      (localCompSize !== 0 && localCompSize !== entry.compressedSize) ||
+      (localUncompSize !== 0 && localUncompSize !== entry.uncompressedSize)
+    ) {
+      throw new ResumeFileValidationException(
+        'INVALID_DOCX_ARCHIVE',
+        'DOCX local header metadata conflicts with central directory under data descriptor mode.',
+      );
+    }
   }
 
   const localNameStart = offset + 30;
@@ -383,19 +421,57 @@ function verifyLocalHeaderAndComputeRange(
     );
   }
 
-  // Handle optional data descriptor (bit 3 = 0x0008): 16 bytes if prefixed by 0x08074b50, else 12 bytes
-  if ((localFlags & 0x0008) !== 0) {
+  // Verify trailing data descriptor (bit 3 = 0x0008):
+  // Supports both signed (16-byte: 0x08074b50 + crc32 + compSize + uncompSize)
+  // and unsigned (12-byte: crc32 + compSize + uncompSize) descriptors.
+  if (hasDataDescriptor) {
     const hasSig =
       entryEnd + 4 <= centralDirectoryOffset &&
       buffer.readUInt32LE(entryEnd) === DATA_DESCRIPTOR_SIGNATURE;
-    const descriptorLen = hasSig ? 16 : 12;
-    if (entryEnd + descriptorLen > centralDirectoryOffset) {
-      throw new ResumeFileValidationException(
-        'INVALID_DOCX_ARCHIVE',
-        'DOCX data descriptor exceeds archive bounds.',
-      );
+
+    if (hasSig) {
+      if (entryEnd + 16 > centralDirectoryOffset) {
+        throw new ResumeFileValidationException(
+          'INVALID_DOCX_ARCHIVE',
+          'DOCX signed data descriptor is truncated.',
+        );
+      }
+      const ddCrc = buffer.readUInt32LE(entryEnd + 4);
+      const ddCompSize = buffer.readUInt32LE(entryEnd + 8);
+      const ddUncompSize = buffer.readUInt32LE(entryEnd + 12);
+      if (
+        ddCrc !== entry.crc32 ||
+        ddCompSize !== entry.compressedSize ||
+        ddUncompSize !== entry.uncompressedSize
+      ) {
+        throw new ResumeFileValidationException(
+          'INVALID_DOCX_ARCHIVE',
+          'DOCX signed data descriptor metadata does not match central directory.',
+        );
+      }
+      entryEnd += 16;
+    } else {
+      if (entryEnd + 12 > centralDirectoryOffset) {
+        throw new ResumeFileValidationException(
+          'INVALID_DOCX_ARCHIVE',
+          'DOCX unsigned data descriptor is truncated.',
+        );
+      }
+      const ddCrc = buffer.readUInt32LE(entryEnd);
+      const ddCompSize = buffer.readUInt32LE(entryEnd + 4);
+      const ddUncompSize = buffer.readUInt32LE(entryEnd + 8);
+      if (
+        ddCrc !== entry.crc32 ||
+        ddCompSize !== entry.compressedSize ||
+        ddUncompSize !== entry.uncompressedSize
+      ) {
+        throw new ResumeFileValidationException(
+          'INVALID_DOCX_ARCHIVE',
+          'DOCX unsigned data descriptor metadata does not match central directory.',
+        );
+      }
+      entryEnd += 12;
     }
-    entryEnd += descriptorLen;
   }
 
   return { start: offset, end: entryEnd };
@@ -779,19 +855,105 @@ function buildNamespaceResolvedElement(
   };
 }
 
+/**
+ * Linear-time O(N) pre-parse XML structural complexity guard protecting fast-xml-parser
+ * from deeply nested or element-flooded XML payloads before full parsing begins.
+ */
+function assertXmlStructuralComplexityWithinLimits(
+  xmlText: string,
+  partLabel: string,
+): void {
+  let depth = 0;
+  let elementCount = 0;
+  let i = 0;
+  const len = xmlText.length;
+
+  while (i < len) {
+    const lt = xmlText.indexOf('<', i);
+    if (lt === -1) {
+      break;
+    }
+
+    if (xmlText.startsWith('<!--', lt)) {
+      const endComment = xmlText.indexOf('-->', lt + 4);
+      if (endComment === -1) break;
+      i = endComment + 3;
+      continue;
+    }
+    if (xmlText.startsWith('<![CDATA[', lt)) {
+      const endCdata = xmlText.indexOf(']]>', lt + 9);
+      if (endCdata === -1) break;
+      i = endCdata + 3;
+      continue;
+    }
+    if (xmlText.startsWith('<?', lt)) {
+      const endPi = xmlText.indexOf('?>', lt + 2);
+      if (endPi === -1) break;
+      i = endPi + 2;
+      continue;
+    }
+
+    // Scan to closing '>' while skipping quoted attribute strings
+    let j = lt + 1;
+    let quote: string | null = null;
+    while (j < len) {
+      const ch = xmlText[j];
+      if (quote !== null) {
+        if (ch === quote) {
+          quote = null;
+        }
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '>') {
+        break;
+      }
+      j += 1;
+    }
+    if (j >= len) {
+      break;
+    }
+
+    const nextChar = xmlText[lt + 1];
+    if (nextChar === '/') {
+      depth = Math.max(0, depth - 1);
+    } else if (nextChar !== '!' && nextChar !== '?') {
+      elementCount += 1;
+      if (elementCount > MAX_DOCX_XML_ELEMENT_COUNT) {
+        throw new ResumeFileValidationException(
+          'DOCX_SECURITY_LIMIT_EXCEEDED',
+          `DOCX ${partLabel} exceeds maximum XML element count.`,
+        );
+      }
+      const isSelfClosing = xmlText[j - 1] === '/';
+      if (!isSelfClosing) {
+        depth += 1;
+        if (depth > MAX_DOCX_XML_NESTING_DEPTH) {
+          throw new ResumeFileValidationException(
+            'DOCX_SECURITY_LIMIT_EXCEEDED',
+            `DOCX ${partLabel} exceeds maximum XML nesting depth.`,
+          );
+        }
+      }
+    }
+
+    i = j + 1;
+  }
+}
+
 function parseAndValidateXmlRoot(
   rawBuffer: Buffer,
   partLabel: string,
 ): ParsedXmlElement {
   const xmlText = decodeXmlBuffer(rawBuffer, partLabel);
 
-  // Bounded pre-parser security check rejecting forbidden DTD / ENTITY declarations
+  // Bounded pre-parser security checks: reject DTD/ENTITY and excessive nesting/elements BEFORE parsing
   if (/<!\s*DOCTYPE\b/i.test(xmlText) || /<!\s*ENTITY\b/i.test(xmlText)) {
     throw new ResumeFileValidationException(
       'UNSAFE_XML_STRUCTURE',
       `DOCX ${partLabel} contains forbidden DOCTYPE or ENTITY declarations.`,
     );
   }
+  assertXmlStructuralComplexityWithinLimits(xmlText, partLabel);
 
   // Strict XML well-formedness check (rejects unclosed tags, duplicate attributes, malformed syntax)
   const validationResult = XMLValidator.validate(xmlText, {

@@ -35,10 +35,17 @@ interface ZipEntrySpec {
   readonly localFlags?: number;
   readonly localMethod?: number;
   readonly localName?: string | Buffer;
+  readonly localCrc32?: number;
+  readonly localCompressedSize?: number;
+  readonly localUncompressedSize?: number;
   readonly declaredUncompressedSize?: number;
   readonly overrideCrc32?: number;
   readonly externalFileAttributes?: number;
   readonly useDataDescriptor?: boolean;
+  readonly dataDescriptorMode?: 'signed' | 'unsigned' | 'truncated';
+  readonly ddCrc32?: number;
+  readonly ddCompressedSize?: number;
+  readonly ddUncompressedSize?: number;
   readonly rawCompressedPayload?: Buffer;
 }
 
@@ -69,7 +76,9 @@ function buildZipBuffer(entries: readonly ZipEntrySpec[]): Buffer {
     const checksum = entry.overrideCrc32 ?? crc32(entry.content);
     const uncompressedSize =
       entry.declaredUncompressedSize ?? entry.content.length;
-    const baseFlags = (entry.flags ?? 0) | (entry.useDataDescriptor ? 0x0008 : 0);
+    const hasDd =
+      entry.useDataDescriptor === true || entry.dataDescriptorMode !== undefined;
+    const baseFlags = (entry.flags ?? 0) | (hasDd ? 0x0008 : 0);
     const localFlags = entry.localFlags ?? baseFlags;
     const externalAttr = entry.externalFileAttributes ?? 0;
 
@@ -78,23 +87,46 @@ function buildZipBuffer(entries: readonly ZipEntrySpec[]): Buffer {
     localHeader.writeUInt16LE(20, 4);
     localHeader.writeUInt16LE(localFlags, 6);
     localHeader.writeUInt16LE(localMethod, 8);
-    localHeader.writeUInt32LE(entry.useDataDescriptor ? 0 : checksum, 14);
-    localHeader.writeUInt32LE(entry.useDataDescriptor ? 0 : payload.length, 18);
     localHeader.writeUInt32LE(
-      entry.useDataDescriptor ? 0 : uncompressedSize,
+      entry.localCrc32 ?? (hasDd ? 0 : checksum),
+      14,
+    );
+    localHeader.writeUInt32LE(
+      entry.localCompressedSize ?? (hasDd ? 0 : payload.length),
+      18,
+    );
+    localHeader.writeUInt32LE(
+      entry.localUncompressedSize ?? (hasDd ? 0 : uncompressedSize),
       22,
     );
     localHeader.writeUInt16LE(localNameBuf.length, 26);
     localHeader.writeUInt16LE(0, 28);
 
     const partsForEntry: Buffer[] = [localHeader, localNameBuf, payload];
-    if (entry.useDataDescriptor) {
-      const dd = Buffer.alloc(16);
-      dd.writeUInt32LE(0x08074b50, 0);
-      dd.writeUInt32LE(checksum, 4);
-      dd.writeUInt32LE(payload.length, 8);
-      dd.writeUInt32LE(uncompressedSize, 12);
-      partsForEntry.push(dd);
+    if (hasDd) {
+      const ddMode = entry.dataDescriptorMode ?? 'signed';
+      const ddCrc = entry.ddCrc32 ?? checksum;
+      const ddComp = entry.ddCompressedSize ?? payload.length;
+      const ddUncomp = entry.ddUncompressedSize ?? uncompressedSize;
+      if (ddMode === 'signed') {
+        const dd = Buffer.alloc(16);
+        dd.writeUInt32LE(0x08074b50, 0);
+        dd.writeUInt32LE(ddCrc, 4);
+        dd.writeUInt32LE(ddComp, 8);
+        dd.writeUInt32LE(ddUncomp, 12);
+        partsForEntry.push(dd);
+      } else if (ddMode === 'unsigned') {
+        const dd = Buffer.alloc(12);
+        dd.writeUInt32LE(ddCrc, 0);
+        dd.writeUInt32LE(ddComp, 4);
+        dd.writeUInt32LE(ddUncomp, 8);
+        partsForEntry.push(dd);
+      } else {
+        // Truncated data descriptor (only 6 bytes)
+        const dd = Buffer.alloc(6);
+        dd.writeUInt32LE(0x08074b50, 0);
+        partsForEntry.push(dd);
+      }
     }
     localParts.push(...partsForEntry);
 
@@ -749,6 +781,154 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
       });
       await assert.rejects(
         () => validateDocx(badUtf8Name),
+        ResumeFileValidationException,
+      );
+    });
+
+    it('should enforce local-header and signed/unsigned data-descriptor CRC32 and size consistency against central directory (R-09)', async () => {
+      // Valid unsigned 12-byte data descriptor accepted
+      const unsignedDdDocx = buildValidDocxBuffer({
+        extraEntries: [
+          {
+            name: 'word/settings.xml',
+            content: Buffer.from('<settings/>'),
+            dataDescriptorMode: 'unsigned',
+          },
+        ],
+      });
+      assert.strictEqual((await validateDocx(unsignedDdDocx)).extension, 'docx');
+
+      // Valid signed 16-byte data descriptor accepted
+      const signedDdDocx = buildValidDocxBuffer({
+        extraEntries: [
+          {
+            name: 'word/settings.xml',
+            content: Buffer.from('<settings/>'),
+            dataDescriptorMode: 'signed',
+          },
+        ],
+      });
+      assert.strictEqual((await validateDocx(signedDdDocx)).extension, 'docx');
+
+      // Incorrect local-header CRC32 (non-DD mode)
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              extraEntries: [
+                {
+                  name: 'word/settings.xml',
+                  content: Buffer.from('<settings/>'),
+                  localCrc32: 0x12345678,
+                },
+              ],
+            }),
+          ),
+        ResumeFileValidationException,
+      );
+
+      // Incorrect local-header compressed size (non-DD mode)
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              extraEntries: [
+                {
+                  name: 'word/settings.xml',
+                  content: Buffer.from('<settings/>'),
+                  localCompressedSize: 9999,
+                },
+              ],
+            }),
+          ),
+        ResumeFileValidationException,
+      );
+
+      // Incorrect local-header uncompressed size (non-DD mode)
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              extraEntries: [
+                {
+                  name: 'word/settings.xml',
+                  content: Buffer.from('<settings/>'),
+                  localUncompressedSize: 9999,
+                },
+              ],
+            }),
+          ),
+        ResumeFileValidationException,
+      );
+
+      // Incorrect signed data-descriptor CRC32
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              extraEntries: [
+                {
+                  name: 'word/settings.xml',
+                  content: Buffer.from('<settings/>'),
+                  dataDescriptorMode: 'signed',
+                  ddCrc32: 0xdeadbeef,
+                },
+              ],
+            }),
+          ),
+        ResumeFileValidationException,
+      );
+
+      // Incorrect signed data-descriptor compressed size
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              extraEntries: [
+                {
+                  name: 'word/settings.xml',
+                  content: Buffer.from('<settings/>'),
+                  dataDescriptorMode: 'signed',
+                  ddCompressedSize: 7777,
+                },
+              ],
+            }),
+          ),
+        ResumeFileValidationException,
+      );
+
+      // Incorrect unsigned data-descriptor uncompressed size
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              extraEntries: [
+                {
+                  name: 'word/settings.xml',
+                  content: Buffer.from('<settings/>'),
+                  dataDescriptorMode: 'unsigned',
+                  ddUncompressedSize: 8888,
+                },
+              ],
+            }),
+          ),
+        ResumeFileValidationException,
+      );
+
+      // Truncated data descriptor rejected
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              extraEntries: [
+                {
+                  name: 'word/settings.xml',
+                  content: Buffer.from('<settings/>'),
+                  dataDescriptorMode: 'truncated',
+                },
+              ],
+            }),
+          ),
         ResumeFileValidationException,
       );
     });
@@ -1478,6 +1658,39 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
       assert.strictEqual(
         await fs.readFile(partialPath, 'utf8'),
         'REPLACED_BY_OTHER_OP',
+      );
+    });
+
+    it('should reject readCleanFile and deleteFile if a higher storage-root ancestor is replaced with a junction after setup', async () => {
+      const parentContainer = path.join(tempTestRoot, 'r07-ancestor-swap');
+      const liveRoot = path.join(parentContainer, 'tenant-dir', 'private-root');
+      const externalCopy = path.join(tempTestRoot, 'r07-external-copy');
+      await fs.mkdir(parentContainer, { recursive: true });
+      await fs.mkdir(externalCopy, { recursive: true });
+
+      const adapter = LocalPrivateFileStorageAdapter.withCustomRoot(liveRoot);
+      const stored = await adapter.saveToQuarantine({
+        content: Buffer.from('%PDF-1.7\nAncestor Swap Test\n%%EOF\n'),
+        extension: 'pdf',
+      });
+      const cleanKey = await adapter.moveToClean(stored.storageKey);
+
+      // Swap the higher ancestor `tenant-dir` with a junction to an external directory
+      const movedOriginal = path.join(tempTestRoot, 'r07-moved-original');
+      await fs.rename(path.join(parentContainer, 'tenant-dir'), movedOriginal);
+      await fs.symlink(
+        movedOriginal,
+        path.join(parentContainer, 'tenant-dir'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+
+      await assert.rejects(
+        () => adapter.readCleanFile(cleanKey),
+        StorageContainmentException,
+      );
+      await assert.rejects(
+        () => adapter.deleteFile(cleanKey),
+        StorageContainmentException,
       );
     });
   });
