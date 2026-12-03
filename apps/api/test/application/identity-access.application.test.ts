@@ -873,7 +873,7 @@ describe('Identity & Access Application Use Cases — Stage 2.1', () => {
     return violations;
   }
 
-  it('should explicitly verify completeness of all 47 Application Layer files and ZERO forbidden imports/Buffer usage', () => {
+  it('should explicitly verify completeness of all required Application Layer files and ZERO forbidden imports/Buffer usage', () => {
     const rootDir = path.resolve(__dirname, '../../../..');
     const expectedApplicationFiles = [
       // Stage 1 + Stage 2.2 Stage 0 Core Ports (24 files)
@@ -926,6 +926,38 @@ describe('Identity & Access Application Use Cases — Stage 2.1', () => {
       'apps/api/src/modules/access-management/application/use-cases/assign-user-roles.use-case.ts',
       'apps/api/src/modules/access-management/application/use-cases/revoke-user-role.use-case.ts',
       'apps/api/src/modules/access-management/application/index.ts',
+      'apps/api/src/application/ports/repositories/user-credential.repository.port.ts',
+      'apps/api/src/modules/identity-access/application/dtos/auth-session.dtos.ts',
+      'apps/api/src/modules/identity-access/application/dtos/user-management.dtos.ts',
+      'apps/api/src/modules/identity-access/application/exceptions/user-management.application.exceptions.ts',
+      'apps/api/src/modules/identity-access/application/use-cases/activate-user.use-case.ts',
+      'apps/api/src/modules/identity-access/application/use-cases/create-user.use-case.ts',
+      'apps/api/src/modules/identity-access/application/use-cases/deactivate-user.use-case.ts',
+      'apps/api/src/modules/identity-access/application/use-cases/get-user-detail.use-case.ts',
+      'apps/api/src/modules/identity-access/application/use-cases/list-users.use-case.ts',
+      'apps/api/src/modules/identity-access/application/use-cases/login.use-case.ts',
+      'apps/api/src/modules/identity-access/application/use-cases/refresh-session-token.use-case.ts',
+      'apps/api/src/modules/identity-access/application/use-cases/suspend-user.use-case.ts',
+      'apps/api/src/modules/identity-access/application/use-cases/update-user.use-case.ts',
+      'apps/api/src/modules/vacancy/application/dtos/department.dtos.ts',
+      'apps/api/src/modules/vacancy/application/dtos/vacancy.dtos.ts',
+      'apps/api/src/modules/vacancy/application/index.ts',
+      'apps/api/src/modules/vacancy/application/use-cases/department/activate-department.use-case.ts',
+      'apps/api/src/modules/vacancy/application/use-cases/department/create-department.use-case.ts',
+      'apps/api/src/modules/vacancy/application/use-cases/department/deactivate-department.use-case.ts',
+      'apps/api/src/modules/vacancy/application/use-cases/department/get-department-detail.use-case.ts',
+      'apps/api/src/modules/vacancy/application/use-cases/department/list-departments.use-case.ts',
+      'apps/api/src/modules/vacancy/application/use-cases/department/update-department.use-case.ts',
+      'apps/api/src/modules/vacancy/application/use-cases/vacancy/archive-vacancy.use-case.ts',
+      'apps/api/src/modules/vacancy/application/use-cases/vacancy/close-vacancy.use-case.ts',
+      'apps/api/src/modules/vacancy/application/use-cases/vacancy/create-vacancy.use-case.ts',
+      'apps/api/src/modules/vacancy/application/use-cases/vacancy/get-public-vacancy-detail.use-case.ts',
+      'apps/api/src/modules/vacancy/application/use-cases/vacancy/get-vacancy-detail.use-case.ts',
+      'apps/api/src/modules/vacancy/application/use-cases/vacancy/list-internal-vacancies.use-case.ts',
+      'apps/api/src/modules/vacancy/application/use-cases/vacancy/list-public-vacancies.use-case.ts',
+      'apps/api/src/modules/vacancy/application/use-cases/vacancy/publish-vacancy.use-case.ts',
+      'apps/api/src/modules/vacancy/application/use-cases/vacancy/update-vacancy.use-case.ts',
+      'apps/api/src/modules/vacancy/application/use-cases/vacancy/vacancy-use-case-support.ts',
     ];
 
     const files: string[] = [];

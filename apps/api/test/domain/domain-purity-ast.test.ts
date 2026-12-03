@@ -317,15 +317,15 @@ describe('Domain Purity AST Audit (Phase 1.4-A)', () => {
     }
   }
 
-  it('should discover exactly 44 TypeScript files in Domain Layer', () => {
+  it('should discover exactly 45 TypeScript files in Domain Layer', () => {
     assert.strictEqual(
       domainFiles.length,
-      44,
-      `Expected exactly 44 Domain TypeScript files, but found ${domainFiles.length}`
+      45,
+      `Expected exactly 45 Domain TypeScript files, but found ${domainFiles.length}`
     );
   });
 
-  it('should parse AST of all 44 domain files and verify 100% purity (including ImportTypeNode & ImportEqualsDeclaration)', () => {
+  it('should parse AST of all discovered domain files and verify 100% purity (including ImportTypeNode & ImportEqualsDeclaration)', () => {
     const allInspectedNodes: AstImportRecord[] = [];
     const allViolations: AstImportRecord[] = [];
 

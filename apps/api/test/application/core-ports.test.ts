@@ -44,6 +44,7 @@ const EXPECTED_PORT_FILES = [
   'services/application-number-generator.port.ts',
   'services/request-fingerprint.port.ts',
   'services/index.ts',
+  'repositories/user-credential.repository.port.ts',
   'index.ts',
 ] as const;
 
