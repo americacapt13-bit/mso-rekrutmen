@@ -41,3 +41,10 @@ export const REQUEST_FINGERPRINT_SERVICE_PORT = Symbol.for(
 export const APPLICATION_NUMBER_GENERATOR_PORT = Symbol.for(
   'IApplicationNumberGenerator',
 );
+export const RESUME_FILE_VALIDATOR_PORT = Symbol.for('IResumeFileValidator');
+export const PRIVACY_POLICY_PROVIDER_PORT = Symbol.for(
+  'IPrivacyPolicyProvider',
+);
+export const PUBLIC_APPLICATION_LOCK_KEY_DERIVER_PORT = Symbol.for(
+  'IPublicApplicationLockKeyDeriver',
+);

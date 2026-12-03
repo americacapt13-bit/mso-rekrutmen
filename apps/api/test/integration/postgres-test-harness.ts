@@ -461,7 +461,7 @@ export class FixtureTracker {
 }
 
 const DISPOSABLE_SCHEMA_NAME_REGEX =
-  /^(stage4a5_it|stage4a8_e2e|stage4b4_it)_[0-9a-f]{8}$/;
+  /^(stage4a5_it|stage4a8_e2e|stage4b4_it|stage4b6_it)_[0-9a-f]{8}$/;
 const PERMITTED_LOCAL_DB_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
 const PERMITTED_LOCAL_DB_ADDRS = new Set([
   '127.0.0.1/32',
@@ -508,9 +508,11 @@ export interface DisposablePostgresSchema {
  * and drops the schema in `drop()` with strict ownership guards so `public` stays read-only.
  */
 export async function createDisposablePostgresSchema(
-  prefix: 'stage4a5_it' | 'stage4a8_e2e' | 'stage4b4_it',
+  prefix: 'stage4a5_it' | 'stage4a8_e2e' | 'stage4b4_it' | 'stage4b6_it',
+  schemaNameOverride?: string,
 ): Promise<DisposablePostgresSchema> {
-  const schemaName = `${prefix}_${randomBytes(4).toString('hex')}`;
+  const schemaName =
+    schemaNameOverride ?? `${prefix}_${randomBytes(4).toString('hex')}`;
   assert.ok(
     DISPOSABLE_SCHEMA_NAME_REGEX.test(schemaName) && schemaName !== 'public',
     `Refusing non-disposable schema name: ${schemaName}`,
@@ -536,6 +538,8 @@ export async function createDisposablePostgresSchema(
   });
   await adminClient.$connect();
 
+  let schemaCreatedByThisOperation = false;
+
   try {
     const idRows = await adminClient.$queryRaw<
       Array<{ db: string; addr: string | null }>
@@ -549,6 +553,7 @@ export async function createDisposablePostgresSchema(
     }
 
     await adminClient.$executeRawUnsafe(`CREATE SCHEMA "${schemaName}"`);
+    schemaCreatedByThisOperation = true;
 
     const npxCmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
     execFileSync(npxCmd, ['prisma', 'migrate', 'deploy'], {
@@ -559,9 +564,15 @@ export async function createDisposablePostgresSchema(
     });
   } catch (err) {
     try {
-      await adminClient.$executeRawUnsafe(
-        `DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`,
-      );
+      // Ownership guard (§29): ONLY drop if CREATE SCHEMA succeeded in THIS operation.
+      // Never drop a pre-existing schema after a creation collision!
+      if (schemaCreatedByThisOperation) {
+        await adminClient.$executeRawUnsafe(
+          `DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`,
+        );
+      }
+    } catch {
+      // Preserve primary provisioning error
     } finally {
       await adminClient.$disconnect();
     }
@@ -593,6 +604,9 @@ export async function createDisposablePostgresSchema(
       }
       dropped = true;
       try {
+        if (!schemaCreatedByThisOperation) {
+          return;
+        }
         assert.ok(
           DISPOSABLE_SCHEMA_NAME_REGEX.test(schemaName) &&
             schemaName !== 'public',

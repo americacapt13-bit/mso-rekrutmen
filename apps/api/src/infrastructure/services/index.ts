@@ -8,3 +8,5 @@ export * from './rfc8785-request-fingerprint.service';
 export * from './crypto-application-number.generator';
 export * from './resume-file.validator';
 export * from './local-private-file-storage.adapter';
+export * from './env-privacy-policy.provider';
+export * from './public-application-lock-key.deriver';

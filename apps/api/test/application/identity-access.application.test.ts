@@ -958,6 +958,16 @@ describe('Identity & Access Application Use Cases — Stage 2.1', () => {
       'apps/api/src/modules/vacancy/application/use-cases/vacancy/publish-vacancy.use-case.ts',
       'apps/api/src/modules/vacancy/application/use-cases/vacancy/update-vacancy.use-case.ts',
       'apps/api/src/modules/vacancy/application/use-cases/vacancy/vacancy-use-case-support.ts',
+      // Stage 4B.6 — Candidate & Public Application Use Cases
+      'apps/api/src/modules/candidate/application/index.ts',
+      'apps/api/src/modules/candidate/application/dtos/candidate.dtos.ts',
+      'apps/api/src/modules/candidate/application/policies/candidate-access-scope.policy.ts',
+      'apps/api/src/modules/candidate/application/use-cases/list-candidates.use-case.ts',
+      'apps/api/src/modules/candidate/application/use-cases/get-candidate-detail.use-case.ts',
+      'apps/api/src/modules/application/application/index.ts',
+      'apps/api/src/modules/application/application/dtos/submit-public-application.dtos.ts',
+      'apps/api/src/modules/application/application/ports/public-application.ports.ts',
+      'apps/api/src/modules/application/application/use-cases/submit-public-application.use-case.ts',
     ];
 
     const files: string[] = [];
