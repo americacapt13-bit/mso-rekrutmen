@@ -34,8 +34,20 @@ export interface IJobApplicationRepository {
   ): Promise<JobApplication | null>;
 
   /**
+   * Retrieves the candidate's active application (SUBMITTED, SCREENING, SHORTLISTED,
+   * INTERVIEW, OFFER) for a specific vacancy, if any exists.
+   * Used alongside `findLatestByCandidateAndVacancy` for defense-in-depth reapplication checks.
+   */
+  findActiveByCandidateAndVacancy(
+    candidateId: string,
+    vacancyId: string,
+    tx: ITransactionContext,
+  ): Promise<JobApplication | null>;
+
+  /**
    * Retrieves the candidate's latest application for a specific vacancy
    * to evaluate re-application policy within the transaction.
+   * Ordering MUST be deterministic: `appliedAt DESC, createdAt DESC, id DESC`.
    */
   findLatestByCandidateAndVacancy(
     candidateId: string,
@@ -71,5 +83,6 @@ export interface IApplicationStageHistoryRepository {
   ): Promise<void>;
   findByApplicationId(
     applicationId: string,
+    tx?: ITransactionContext,
   ): Promise<ApplicationStageHistory[]>;
 }

@@ -12,6 +12,8 @@ import {
   InvalidApplicationStageTransitionException,
   StageTransitionUnauthorizedException,
   InvalidApplicationNumberException,
+  InvalidApplicationSubmissionException,
+  InvalidStageHistoryActorException,
 } from '../../src/modules/application/domain';
 
 describe('Application Domain Layer', () => {
@@ -115,6 +117,63 @@ describe('Application Domain Layer', () => {
       assert.strictEqual(check.allowed, false);
       assert.throws(
         () => ApplicationReapplicationPolicy.assertCanReapply(candidateId, vacancyId, history),
+        ApplicationCannotBeReappliedException,
+      );
+    });
+
+    it('should order latest applications deterministically by appliedAt DESC, createdAt DESC, id DESC', () => {
+      const t1 = new Date('2026-10-15T10:00:00.000Z');
+      const t2 = new Date('2026-10-16T10:00:00.000Z');
+
+      // Same createdAt, but appliedAt differs -> later appliedAt (REJECTED) wins over earlier WITHDRAWN
+      const byAppliedAt = [
+        {
+          id: 'app-z',
+          candidateId,
+          vacancyId,
+          status: 'WITHDRAWN' as const,
+          appliedAt: t1,
+          createdAt: t2,
+        },
+        {
+          id: 'app-a',
+          candidateId,
+          vacancyId,
+          status: 'REJECTED' as const,
+          appliedAt: t2,
+          createdAt: t1,
+        },
+      ];
+      assert.strictEqual(
+        ApplicationReapplicationPolicy.canReapply(candidateId, vacancyId, byAppliedAt).allowed,
+        true,
+      );
+
+      // Equal appliedAt and createdAt -> id DESC tie-breaker decides (app-2 WITHDRAWN > app-1 REJECTED)
+      const byIdTieBreak = [
+        {
+          id: 'app-1',
+          candidateId,
+          vacancyId,
+          status: 'REJECTED' as const,
+          appliedAt: t1,
+          createdAt: t1,
+        },
+        {
+          id: 'app-2',
+          candidateId,
+          vacancyId,
+          status: 'WITHDRAWN' as const,
+          appliedAt: t1,
+          createdAt: t1,
+        },
+      ];
+      assert.strictEqual(
+        ApplicationReapplicationPolicy.canReapply(candidateId, vacancyId, byIdTieBreak).allowed,
+        false,
+      );
+      assert.throws(
+        () => ApplicationReapplicationPolicy.assertCanReapply(candidateId, vacancyId, byIdTieBreak),
         ApplicationCannotBeReappliedException,
       );
     });
@@ -273,6 +332,206 @@ describe('Application Domain Layer', () => {
       assert.strictEqual(latestHistory.toStatus, 'SCREENING');
       assert.strictEqual(latestHistory.changedById, 'rec-1');
       assert.strictEqual(latestHistory.reason, 'Resume screening passed');
+    });
+
+    it('should create public submission with complete metadata, appliedAt/submittedAt mapping, and null actor history', () => {
+      const submittedAt = new Date('2026-12-03T04:00:00.000Z');
+      const consentAt = new Date('2026-12-03T03:59:59.000Z');
+
+      const app = JobApplication.createPublicSubmission({
+        id: 'app-pub-1',
+        applicationNumber: ApplicationNumber.create('APP-20261203-A1B2C'),
+        candidateId: 'cand-pub-1',
+        vacancyId: 'vac-pub-1',
+        initialHistoryId: 'hist-pub-1',
+        candidateNameSnapshot: '  Budi Santoso  ',
+        candidatePhoneSnapshot: ' +6281234567890 ',
+        coverLetter: '  Excited to join the engineering team.  ',
+        privacyConsentAt: consentAt,
+        privacyPolicyVersion: '  v1.0  ',
+        submittedAt,
+      });
+
+      assert.strictEqual(app.status, 'SUBMITTED');
+      assert.strictEqual(app.submittedAt, submittedAt);
+      assert.strictEqual(app.appliedAt, submittedAt);
+      assert.strictEqual(app.currentStageChangedAt, submittedAt);
+      assert.strictEqual(app.candidateNameSnapshot, 'Budi Santoso');
+      assert.strictEqual(app.candidatePhoneSnapshot, '+6281234567890');
+      assert.strictEqual(app.coverLetter, 'Excited to join the engineering team.');
+      assert.strictEqual(app.privacyConsentAt, consentAt);
+      assert.strictEqual(app.privacyPolicyVersion, 'v1.0');
+      assert.strictEqual(app.assignedRecruiterId, null);
+      assert.strictEqual(app.rejectionReason, null);
+      assert.strictEqual(app.withdrawnReason, null);
+      assert.strictEqual(app.hasCompleteSubmissionMetadata(), true);
+
+      assert.strictEqual(app.stageHistories.length, 1);
+      assert.strictEqual(app.stageHistories[0].fromStatus, null);
+      assert.strictEqual(app.stageHistories[0].toStatus, 'SUBMITTED');
+      assert.strictEqual(app.stageHistories[0].changedById, null);
+    });
+
+    it('should reject public submission with missing or invalid submission metadata', () => {
+      const base = {
+        id: 'app-pub-bad',
+        applicationNumber: ApplicationNumber.create('APP-20261203-Z9Y8X'),
+        candidateId: 'cand-1',
+        vacancyId: 'vac-1',
+        initialHistoryId: 'hist-1',
+        candidateNameSnapshot: 'Budi Santoso',
+        privacyConsentAt: new Date('2026-12-03T04:00:00.000Z'),
+        privacyPolicyVersion: 'v1.0',
+      };
+
+      assert.throws(
+        () => JobApplication.createPublicSubmission({ ...base, candidateNameSnapshot: 'A' }),
+        InvalidApplicationSubmissionException,
+      );
+      assert.throws(
+        () =>
+          JobApplication.createPublicSubmission({
+            ...base,
+            candidatePhoneSnapshot: '1'.repeat(31),
+          }),
+        InvalidApplicationSubmissionException,
+      );
+      assert.throws(
+        () =>
+          JobApplication.createPublicSubmission({
+            ...base,
+            coverLetter: 'x'.repeat(10001),
+          }),
+        InvalidApplicationSubmissionException,
+      );
+      assert.throws(
+        () =>
+          JobApplication.createPublicSubmission({
+            ...base,
+            privacyConsentAt: new Date('invalid'),
+          }),
+        InvalidApplicationSubmissionException,
+      );
+      assert.throws(
+        () =>
+          JobApplication.createPublicSubmission({
+            ...base,
+            privacyPolicyVersion: '   ',
+          }),
+        InvalidApplicationSubmissionException,
+      );
+      assert.throws(
+        () =>
+          JobApplication.createPublicSubmission({
+            ...base,
+            privacyPolicyVersion: 'v'.repeat(21),
+          }),
+        InvalidApplicationSubmissionException,
+      );
+    });
+
+    it('should preserve existing operational and submission metadata losslessly on rehydration and stage transitions', () => {
+      const appliedAt = new Date('2026-11-20T08:00:00.000Z');
+      const stageChangedAt = new Date('2026-11-21T09:00:00.000Z');
+      const consentAt = new Date('2026-11-20T07:59:00.000Z');
+
+      const rehydrated = new JobApplication({
+        id: 'app-rehydrated',
+        applicationNumber: ApplicationNumber.create('APP-20261120-K9X2B'),
+        candidateId: 'cand-1',
+        vacancyId: 'vac-1',
+        status: 'SCREENING',
+        submittedAt: appliedAt,
+        currentStageChangedAt: stageChangedAt,
+        assignedRecruiterId: 'rec-42',
+        rejectionReason: null,
+        withdrawnReason: null,
+        candidateNameSnapshot: 'Ani Wijaya',
+        candidatePhoneSnapshot: '+628555000111',
+        coverLetter: 'Cover letter text',
+        privacyConsentAt: consentAt,
+        privacyPolicyVersion: '2026-01',
+      });
+
+      assert.strictEqual(rehydrated.assignedRecruiterId, 'rec-42');
+      assert.strictEqual(rehydrated.currentStageChangedAt, stageChangedAt);
+      assert.strictEqual(rehydrated.candidateNameSnapshot, 'Ani Wijaya');
+      assert.strictEqual(rehydrated.candidatePhoneSnapshot, '+628555000111');
+      assert.strictEqual(rehydrated.coverLetter, 'Cover letter text');
+      assert.strictEqual(rehydrated.privacyConsentAt, consentAt);
+      assert.strictEqual(rehydrated.privacyPolicyVersion, '2026-01');
+      assert.strictEqual(rehydrated.hasCompleteSubmissionMetadata(), true);
+
+      const rejectedAt = new Date('2026-11-22T11:00:00.000Z');
+      rehydrated.reject(
+        'hist-rej-1',
+        { id: 'rec-42', roleSlug: 'recruiter', isRecruiter: true },
+        'Qualifications mismatch',
+        rejectedAt,
+      );
+
+      assert.strictEqual(rehydrated.status, 'REJECTED');
+      assert.strictEqual(rehydrated.currentStageChangedAt, rejectedAt);
+      assert.strictEqual(rehydrated.rejectionReason, 'Qualifications mismatch');
+      assert.strictEqual(rehydrated.assignedRecruiterId, 'rec-42');
+      assert.strictEqual(rehydrated.candidateNameSnapshot, 'Ani Wijaya');
+      assert.strictEqual(rehydrated.privacyPolicyVersion, '2026-01');
+    });
+
+    it('should allow null actor ONLY for initial public SUBMITTED history and require actor for internal transitions', () => {
+      const publicInitial = new ApplicationStageHistory({
+        id: 'hist-init-null',
+        applicationId: 'app-1',
+        fromStatus: null,
+        toStatus: 'SUBMITTED',
+        changedById: null,
+        reason: 'Public apply',
+      });
+      assert.strictEqual(publicInitial.changedById, null);
+
+      assert.throws(
+        () =>
+          new ApplicationStageHistory({
+            id: 'hist-internal-null',
+            applicationId: 'app-1',
+            fromStatus: 'SUBMITTED',
+            toStatus: 'SCREENING',
+            changedById: null,
+          }),
+        InvalidStageHistoryActorException,
+      );
+
+      assert.throws(
+        () =>
+          new ApplicationStageHistory({
+            id: 'hist-blank-actor',
+            applicationId: 'app-1',
+            fromStatus: 'SUBMITTED',
+            toStatus: 'SCREENING',
+            changedById: '   ',
+          }),
+        InvalidStageHistoryActorException,
+      );
+
+      const app = JobApplication.createInitial({
+        id: 'app-actor-check',
+        applicationNumber: ApplicationNumber.create('APP-20261203-00001'),
+        candidateId: 'cand-1',
+        vacancyId: 'vac-1',
+        initialHistoryId: 'hist-0',
+        actorId: null,
+      });
+      assert.strictEqual(app.stageHistories[0].changedById, null);
+
+      assert.throws(
+        () =>
+          app.transitionStage({
+            toStatus: 'SCREENING',
+            historyId: 'hist-1',
+            actor: { id: '   ', roleSlug: 'recruiter', isRecruiter: true },
+          }),
+        InvalidStageHistoryActorException,
+      );
     });
   });
 });

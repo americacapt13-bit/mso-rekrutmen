@@ -5,8 +5,12 @@ import {
   CandidateIdentity,
   CandidateDeletionNotAllowedException,
   InvalidCandidateNameException,
+  InvalidCandidatePhoneException,
 } from '../../src/modules/candidate/domain';
-import { InvalidEmailException } from '../../src/modules/identity-access/domain';
+import {
+  EmailAddress,
+  InvalidEmailException,
+} from '../../src/modules/identity-access/domain';
 
 describe('Candidate Domain Layer', () => {
   describe('CandidateIdentity Value Object', () => {
@@ -18,7 +22,7 @@ describe('Candidate Domain Layer', () => {
       });
 
       assert.strictEqual(identity.name, 'Jane Doe');
-      assert.strictEqual(identity.email.value, 'jane.doe+applied@example.com');
+      assert.strictEqual(identity.email.getValue(), 'jane.doe+applied@example.com');
       assert.strictEqual(identity.phone, '+628123456789');
     });
 
@@ -29,10 +33,10 @@ describe('Candidate Domain Layer', () => {
         email: raw,
       });
 
-      assert.strictEqual(identity.email.value, raw);
+      assert.strictEqual(identity.email.getValue(), raw);
     });
 
-    it('should reject invalid or blank names', () => {
+    it('should enforce name length bounds (2–255 characters)', () => {
       assert.throws(
         () => CandidateIdentity.create({ name: '   ', email: 'test@example.com' }),
         InvalidCandidateNameException,
@@ -41,12 +45,60 @@ describe('Candidate Domain Layer', () => {
         () => CandidateIdentity.create({ name: '', email: 'test@example.com' }),
         InvalidCandidateNameException,
       );
+      assert.throws(
+        () => CandidateIdentity.create({ name: ' A ', email: 'test@example.com' }),
+        InvalidCandidateNameException,
+      );
+      assert.throws(
+        () => CandidateIdentity.create({ name: 'A'.repeat(256), email: 'test@example.com' }),
+        InvalidCandidateNameException,
+      );
+
+      const minName = CandidateIdentity.create({ name: 'Li', email: 'li@example.com' });
+      assert.strictEqual(minName.name, 'Li');
+
+      const maxName = CandidateIdentity.create({
+        name: 'A'.repeat(255),
+        email: 'max@example.com',
+      });
+      assert.strictEqual(maxName.name.length, 255);
     });
 
-    it('should reject invalid email format', () => {
+    it('should enforce email format and maximum 255 characters', () => {
       assert.throws(
         () => CandidateIdentity.create({ name: 'Valid Name', email: 'invalid-email' }),
         InvalidEmailException,
+      );
+      const longEmail = `${'a'.repeat(245)}@example.com`; // 257 chars
+      assert.throws(
+        () => CandidateIdentity.create({ name: 'Valid Name', email: longEmail }),
+        InvalidEmailException,
+      );
+    });
+
+    it('should enforce phone maximum 30 characters and normalize blank phone to null', () => {
+      const blankPhone = CandidateIdentity.create({
+        name: 'Jane Doe',
+        email: 'jane@example.com',
+        phone: '   ',
+      });
+      assert.strictEqual(blankPhone.phone, null);
+
+      const exactMaxPhone = CandidateIdentity.create({
+        name: 'Jane Doe',
+        email: 'jane@example.com',
+        phone: '+'.padEnd(30, '1'),
+      });
+      assert.strictEqual(exactMaxPhone.phone?.length, 30);
+
+      assert.throws(
+        () =>
+          CandidateIdentity.create({
+            name: 'Jane Doe',
+            email: 'jane@example.com',
+            phone: '+'.padEnd(31, '1'),
+          }),
+        InvalidCandidatePhoneException,
       );
     });
   });
@@ -65,7 +117,104 @@ describe('Candidate Domain Layer', () => {
       assert.strictEqual(profile.isGuestCandidate(), true);
       assert.strictEqual(profile.userId, null);
       assert.strictEqual(profile.name, 'John Candidate');
-      assert.strictEqual(profile.email.value, 'john.cand+test@example.com');
+      assert.strictEqual(profile.email.getValue(), 'john.cand+test@example.com');
+      assert.strictEqual(profile.summary, null);
+      assert.strictEqual(profile.headline, null);
+      assert.strictEqual(profile.dateOfBirth, null);
+      assert.strictEqual(profile.address, null);
+      assert.strictEqual(profile.linkedinUrl, null);
+      assert.strictEqual(profile.portfolioUrl, null);
+    });
+
+    it('should preserve all existing database fields losslessly during rehydration', () => {
+      const dob = new Date('1995-04-12T00:00:00.000Z');
+      const createdAt = new Date('2026-01-10T08:00:00.000Z');
+      const updatedAt = new Date('2026-01-15T09:30:00.000Z');
+
+      const profile = new CandidateProfile({
+        id: 'cand-rehydrated',
+        userId: null,
+        name: '  Siti Rahma  ',
+        email: EmailAddress.create('siti.rahma@example.com'),
+        phone: ' +628111222333 ',
+        dateOfBirth: dob,
+        address: '  Jl. Sudirman No. 10, Jakarta  ',
+        linkedinUrl: ' https://linkedin.com/in/siti-rahma ',
+        portfolioUrl: ' https://sitirahma.dev ',
+        summary: '  Backend engineer with 6 years experience  ',
+        createdAt,
+        updatedAt,
+      });
+
+      assert.strictEqual(profile.name, 'Siti Rahma');
+      assert.strictEqual(profile.phone, '+628111222333');
+      assert.strictEqual(profile.dateOfBirth?.toISOString(), dob.toISOString());
+      assert.strictEqual(profile.address, 'Jl. Sudirman No. 10, Jakarta');
+      assert.strictEqual(profile.linkedinUrl, 'https://linkedin.com/in/siti-rahma');
+      assert.strictEqual(profile.portfolioUrl, 'https://sitirahma.dev');
+      assert.strictEqual(profile.summary, 'Backend engineer with 6 years experience');
+      assert.strictEqual(profile.headline, 'Backend engineer with 6 years experience');
+      assert.strictEqual(profile.createdAt, createdAt);
+      assert.strictEqual(profile.updatedAt, updatedAt);
+    });
+
+    it('should maintain headline backward compatibility with summary taking precedence', () => {
+      const legacyOnly = new CandidateProfile({
+        id: 'cand-legacy',
+        name: 'Legacy User',
+        email: EmailAddress.create('legacy@example.com'),
+        headline: '  Senior QA Engineer  ',
+      });
+      assert.strictEqual(legacyOnly.summary, 'Senior QA Engineer');
+      assert.strictEqual(legacyOnly.headline, 'Senior QA Engineer');
+
+      const bothProvided = new CandidateProfile({
+        id: 'cand-both',
+        name: 'Both User',
+        email: EmailAddress.create('both@example.com'),
+        summary: 'Primary summary value',
+        headline: 'Deprecated headline value',
+      });
+      assert.strictEqual(bothProvided.summary, 'Primary summary value');
+      assert.strictEqual(bothProvided.headline, 'Primary summary value');
+
+      const explicitNullSummary = new CandidateProfile({
+        id: 'cand-null-summary',
+        name: 'Null Summary User',
+        email: EmailAddress.create('null-summary@example.com'),
+        summary: null,
+        headline: 'Should be overridden by explicit summary',
+      });
+      assert.strictEqual(explicitNullSummary.summary, null);
+      assert.strictEqual(explicitNullSummary.headline, null);
+    });
+
+    it('should preserve extended profile fields when updateDetails is called', () => {
+      const dob = new Date('1994-06-20T00:00:00.000Z');
+      const profile = new CandidateProfile({
+        id: 'cand-preserve',
+        name: 'Initial Name',
+        email: EmailAddress.create('preserve@example.com'),
+        phone: '+6281234567',
+        dateOfBirth: dob,
+        address: 'Bandung',
+        linkedinUrl: 'https://linkedin.com/in/initial',
+        portfolioUrl: 'https://initial.dev',
+        summary: 'Old summary',
+      });
+
+      const updatedAt = new Date('2026-12-03T10:00:00.000Z');
+      profile.updateDetails('Updated Name', '+6289876543', 'New summary', updatedAt);
+
+      assert.strictEqual(profile.name, 'Updated Name');
+      assert.strictEqual(profile.phone, '+6289876543');
+      assert.strictEqual(profile.summary, 'New summary');
+      assert.strictEqual(profile.headline, 'New summary');
+      assert.strictEqual(profile.dateOfBirth?.toISOString(), dob.toISOString());
+      assert.strictEqual(profile.address, 'Bandung');
+      assert.strictEqual(profile.linkedinUrl, 'https://linkedin.com/in/initial');
+      assert.strictEqual(profile.portfolioUrl, 'https://initial.dev');
+      assert.strictEqual(profile.updatedAt, updatedAt);
     });
 
     it('should allow linking to internal User when user account is created', () => {

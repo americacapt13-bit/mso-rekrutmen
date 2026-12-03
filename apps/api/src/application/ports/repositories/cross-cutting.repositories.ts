@@ -1,5 +1,7 @@
 import { ITransactionContext } from '../common';
 
+export const DEFAULT_IDEMPOTENCY_RETENTION_HOURS = 48;
+
 export interface IIdempotencyRecord {
   readonly id: string;
   readonly scope: string;
@@ -8,7 +10,10 @@ export interface IIdempotencyRecord {
   readonly status: 'PROCESSING' | 'COMPLETED';
   readonly responseCode: number | null;
   readonly responseBody: unknown;
+  readonly lockedAt?: Date;
   readonly expiresAt: Date;
+  readonly createdAt?: Date;
+  readonly updatedAt?: Date;
 }
 
 export interface ClaimAtomicIdempotencyParams {
@@ -105,17 +110,25 @@ export interface EmailOutboxRecord {
   readonly createdAt: Date;
 }
 
-export interface IEmailOutboxRepository {
+export interface EnqueueEmailOutboxInput {
+  readonly recipient: string;
+  readonly subject: string;
+  readonly template: string;
+  readonly payload: Record<string, unknown>;
+}
+
+/**
+ * Narrowly scoped transactional outbox enqueue port for API use cases (Stage 4B).
+ * Worker consumer operations (lease, retry, SMTP dispatch) remain on `IEmailOutboxRepository` (Stage 4F).
+ */
+export interface IEmailOutboxEnqueuer {
   enqueue(
-    email: {
-      recipient: string;
-      subject: string;
-      template: string;
-      payload: Record<string, unknown>;
-    },
+    email: EnqueueEmailOutboxInput,
     tx: ITransactionContext,
   ): Promise<void>;
+}
 
+export interface IEmailOutboxRepository extends IEmailOutboxEnqueuer {
   claimPendingBatch(
     params: {
       workerId: string;

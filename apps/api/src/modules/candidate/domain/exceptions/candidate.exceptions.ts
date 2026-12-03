@@ -15,6 +15,12 @@ export class InvalidCandidateNameException extends DomainException {
   }
 }
 
+export class InvalidCandidatePhoneException extends DomainException {
+  constructor(reason: string) {
+    super(`Invalid candidate phone: ${reason}`, 'INVALID_CANDIDATE_PHONE');
+  }
+}
+
 export class DuplicateCandidateEmailException extends DomainException {
   constructor(email: string) {
     super(

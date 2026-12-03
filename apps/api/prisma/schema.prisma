@@ -395,3 +395,41 @@ model UserSession {
   @@index([absoluteExpiresAt])
   @@map("user_sessions")
 }
+
+model IdempotencyRecord {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  scope          String   @db.VarChar(100)
+  idempotencyKey String   @map("idempotency_key") @db.VarChar(128)
+  requestHash    String   @map("request_hash") @db.VarChar(64)
+  status         String   @default("PROCESSING") @db.VarChar(20)
+  responseCode   Int?     @map("response_code")
+  responseBody   Json?    @map("response_body") @db.JsonB
+  lockedAt       DateTime @default(now()) @map("locked_at") @db.Timestamptz(6)
+  expiresAt      DateTime @map("expires_at") @db.Timestamptz(6)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([scope, idempotencyKey], map: "uq_idempotency_scope_key")
+  @@index([expiresAt], map: "idempotency_records_expires_at_idx")
+  @@map("idempotency_records")
+}
+
+model EmailOutbox {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  recipient      String    @db.VarChar(255)
+  subject        String    @db.VarChar(255)
+  template       String    @db.VarChar(100)
+  payload        Json      @db.JsonB
+  status         String    @default("PENDING") @db.VarChar(20)
+  retryCount     Int       @default(0) @map("retry_count")
+  nextRetryAt    DateTime? @map("next_retry_at") @db.Timestamptz(6)
+  leaseToken     String?   @map("lease_token") @db.Uuid
+  leaseExpiresAt DateTime? @map("lease_expires_at") @db.Timestamptz(6)
+  sentAt         DateTime? @map("sent_at") @db.Timestamptz(6)
+  errorMessage   String?   @map("error_message") @db.Text
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([status, nextRetryAt, leaseExpiresAt, createdAt], map: "email_outbox_claim_idx")
+  @@index([leaseToken], map: "email_outbox_lease_token_idx")
+  @@map("email_outbox")
+}

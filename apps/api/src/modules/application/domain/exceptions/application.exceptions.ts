@@ -54,3 +54,21 @@ export class InvalidApplicationNumberException extends DomainException {
   }
 }
 
+export class InvalidApplicationSubmissionException extends DomainException {
+  constructor(reason: string) {
+    super(
+      `Invalid application submission: ${reason}`,
+      'INVALID_APPLICATION_SUBMISSION'
+    );
+  }
+}
+
+export class InvalidStageHistoryActorException extends DomainException {
+  constructor(reason: string) {
+    super(
+      `Invalid stage history actor: ${reason}`,
+      'INVALID_STAGE_HISTORY_ACTOR'
+    );
+  }
+}
+

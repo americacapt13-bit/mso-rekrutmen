@@ -12,7 +12,29 @@ export interface ExistingApplicationSummary {
   candidateId: string;
   vacancyId: string;
   status: ApplicationStatus;
+  appliedAt?: Date;
   createdAt: Date;
+}
+
+function compareLatestFirst(
+  a: ExistingApplicationSummary,
+  b: ExistingApplicationSummary,
+): number {
+  const aApplied = (a.appliedAt ?? a.createdAt).getTime();
+  const bApplied = (b.appliedAt ?? b.createdAt).getTime();
+  if (bApplied !== aApplied) {
+    return bApplied - aApplied;
+  }
+
+  const aCreated = a.createdAt.getTime();
+  const bCreated = b.createdAt.getTime();
+  if (bCreated !== aCreated) {
+    return bCreated - aCreated;
+  }
+
+  if (b.id > a.id) return 1;
+  if (b.id < a.id) return -1;
+  return 0;
 }
 
 export const ACTIVE_APPLICATION_STATUSES: readonly ActiveApplicationStatus[] = [
@@ -67,9 +89,7 @@ export class ApplicationReapplicationPolicy {
     }
 
     // 2. Sort by createdAt descending to get the latest application
-    const sorted = [...existingApplications].sort(
-      (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
-    );
+    const sorted = [...existingApplications].sort(compareLatestFirst);
     const latest = sorted[0];
     if (!latest) {
       return { allowed: true };
@@ -117,9 +137,7 @@ export class ApplicationReapplicationPolicy {
       );
     }
 
-    const sorted = [...existingApplications].sort(
-      (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
-    );
+    const sorted = [...existingApplications].sort(compareLatestFirst);
     const latest = sorted[0];
     if (!latest) {
       return;

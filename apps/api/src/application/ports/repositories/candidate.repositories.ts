@@ -7,6 +7,19 @@ import {
 
 export interface CandidateFilterParams extends PaginationParams {
   readonly search?: string;
+  readonly assignedRecruiterId?: string;
+}
+
+/**
+ * Non-PII candidate summary projection for internal list views (`candidates.read`).
+ * Intentionally excludes phone, dateOfBirth, address, linkedinUrl, portfolioUrl, and CV metadata.
+ */
+export interface CandidateSummaryProjection {
+  readonly id: string;
+  readonly name: string;
+  readonly email: string;
+  readonly applicationCount: number;
+  readonly createdAt: Date;
 }
 
 export interface ICandidateRepository {
@@ -21,6 +34,8 @@ export interface ICandidateRepository {
 
   /**
    * Atomic find-or-create operation for candidate profiles during public application submission.
+   * Matches by normalized email and MUST return the existing profile unchanged on conflict
+   * without overwriting any existing profile fields.
    */
   findOrCreateByEmail(
     profile: CandidateProfile,
@@ -36,6 +51,43 @@ export interface ICandidateRepository {
   findPaginated(
     params: CandidateFilterParams,
   ): Promise<PaginatedResult<CandidateProfile>>;
+
+  /**
+   * Paginated read projection with per-candidate application count for `candidates.read`.
+   * Search filters MUST be restricted to allowed projection fields (name, email).
+   */
+  findPaginatedSummaries(
+    params: CandidateFilterParams,
+  ): Promise<PaginatedResult<CandidateSummaryProjection>>;
+
+  /**
+   * Counts total job applications submitted by a candidate.
+   */
+  countApplicationsByCandidateId(
+    candidateId: string,
+    tx?: ITransactionContext,
+  ): Promise<number>;
+
+  /**
+   * Resource-scope check: returns true if the recruiter is assigned to at least one
+   * job application belonging to the specified candidate.
+   */
+  isAssignedToRecruiter(
+    candidateId: string,
+    recruiterUserId: string,
+    tx?: ITransactionContext,
+  ): Promise<boolean>;
+
+  /**
+   * Resource-scope check: returns true if the interviewer is explicitly assigned to an
+   * interview for the specified candidate. Until interview assignment schema is introduced
+   * in Stage 4D, implementations MUST return false (never use scheduledById or feedback).
+   */
+  isAssignedToInterviewer(
+    candidateId: string,
+    interviewerUserId: string,
+    tx?: ITransactionContext,
+  ): Promise<boolean>;
 }
 
 export type DocumentScanStatus =
@@ -95,7 +147,11 @@ export interface UpdateScanResultParams {
   readonly nextRetryAt?: Date | null;
 }
 
-export interface ICandidateDocumentRepository {
+/**
+ * Narrowly scoped document port for public application submission and read/reconciliation
+ * workflows. Isolates submission/API callers from background scanner leasing operations (Stage 4F).
+ */
+export interface ICandidateDocumentSubmissionRepository {
   create(
     doc: CreateCandidateDocumentInput,
     tx?: ITransactionContext,
@@ -106,8 +162,16 @@ export interface ICandidateDocumentRepository {
   ): Promise<CandidateDocumentRecord | null>;
   findByApplicationId(
     applicationId: string,
+    tx?: ITransactionContext,
   ): Promise<CandidateDocumentRecord[]>;
+  existsByStorageKey(
+    storageKey: string,
+    tx?: ITransactionContext,
+  ): Promise<boolean>;
+}
 
+export interface ICandidateDocumentRepository
+  extends ICandidateDocumentSubmissionRepository {
   /**
    * Claims pending document scan jobs for Background Worker using PostgreSQL FOR UPDATE SKIP LOCKED.
    */

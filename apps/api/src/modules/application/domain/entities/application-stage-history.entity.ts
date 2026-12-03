@@ -1,3 +1,5 @@
+import { InvalidStageHistoryActorException } from '../exceptions/application.exceptions';
+
 export type ActiveApplicationStatus =
   | 'SUBMITTED'
   | 'SCREENING'
@@ -16,7 +18,11 @@ export interface ApplicationStageHistoryProps {
   applicationId: string;
   fromStatus: ApplicationStatus | null;
   toStatus: ApplicationStatus;
-  changedById: string;
+  /**
+   * Internal user ID who performed the transition, or `null` strictly for
+   * initial public application submissions (`fromStatus === null && toStatus === 'SUBMITTED'`).
+   */
+  changedById: string | null;
   reason?: string | null;
   createdAt?: Date;
 }
@@ -31,16 +37,37 @@ export class ApplicationStageHistory {
   private readonly _applicationId: string;
   private readonly _fromStatus: ApplicationStatus | null;
   private readonly _toStatus: ApplicationStatus;
-  private readonly _changedById: string;
+  private readonly _changedById: string | null;
   private readonly _reason: string | null;
   private readonly _createdAt: Date;
 
   constructor(props: ApplicationStageHistoryProps) {
+    const isInitialPublicSubmission =
+      props.fromStatus === null && props.toStatus === 'SUBMITTED';
+
+    let normalizedChangedById: string | null;
+    if (props.changedById === null) {
+      if (!isInitialPublicSubmission) {
+        throw new InvalidStageHistoryActorException(
+          'Internal stage transitions require a non-null actor ID',
+        );
+      }
+      normalizedChangedById = null;
+    } else {
+      const trimmedActorId = props.changedById.trim();
+      if (trimmedActorId.length === 0) {
+        throw new InvalidStageHistoryActorException(
+          'Actor ID cannot be empty or blank whitespace',
+        );
+      }
+      normalizedChangedById = trimmedActorId;
+    }
+
     this._id = props.id;
     this._applicationId = props.applicationId;
     this._fromStatus = props.fromStatus;
     this._toStatus = props.toStatus;
-    this._changedById = props.changedById;
+    this._changedById = normalizedChangedById;
     this._reason = props.reason ?? null;
     this._createdAt = props.createdAt ?? new Date();
   }
@@ -61,7 +88,7 @@ export class ApplicationStageHistory {
     return this._toStatus;
   }
 
-  public get changedById(): string {
+  public get changedById(): string | null {
     return this._changedById;
   }
 
