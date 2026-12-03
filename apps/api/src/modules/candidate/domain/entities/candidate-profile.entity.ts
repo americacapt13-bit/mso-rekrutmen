@@ -59,17 +59,17 @@ export class CandidateProfile {
   constructor(props: CandidateProfileProps) {
     this._id = props.id;
     this._userId = props.userId ?? null;
-    this._name = props.name.trim();
+    this._name = props.name;
     this._email = props.email;
-    this._phone = normalizeOptionalString(props.phone);
+    this._phone = props.phone ?? null;
     this._dateOfBirth = props.dateOfBirth ? new Date(props.dateOfBirth.getTime()) : null;
-    this._address = normalizeOptionalString(props.address);
-    this._linkedinUrl = normalizeOptionalString(props.linkedinUrl);
-    this._portfolioUrl = normalizeOptionalString(props.portfolioUrl);
+    this._address = props.address ?? null;
+    this._linkedinUrl = props.linkedinUrl ?? null;
+    this._portfolioUrl = props.portfolioUrl ?? null;
     this._summary =
       props.summary !== undefined
-        ? normalizeOptionalString(props.summary)
-        : normalizeOptionalString(props.headline);
+        ? (props.summary ?? null)
+        : (props.headline ?? null);
     this._createdAt = props.createdAt ?? new Date();
     this._updatedAt = props.updatedAt ?? new Date();
   }

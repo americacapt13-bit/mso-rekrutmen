@@ -50,12 +50,87 @@ export interface JobApplicationProps {
   updatedAt?: Date;
 }
 
-function normalizeOptionalText(value?: string | null): string | null {
-  if (value === undefined || value === null) {
-    return null;
+interface SubmissionMetadataFields {
+  readonly candidateNameSnapshot: string | null;
+  readonly candidatePhoneSnapshot: string | null;
+  readonly coverLetter: string | null;
+  readonly privacyConsentAt: Date | null;
+  readonly privacyPolicyVersion: string | null;
+}
+
+const MIN_CANDIDATE_NAME_LENGTH = 2;
+const MAX_CANDIDATE_NAME_LENGTH = 255;
+const MAX_CANDIDATE_PHONE_LENGTH = 30;
+const MAX_COVER_LETTER_LENGTH = 10000;
+const MAX_PRIVACY_POLICY_VERSION_LENGTH = 20;
+
+function getSubmissionMetadataValidationError(
+  fields: SubmissionMetadataFields,
+): string | null {
+  if (
+    fields.candidateNameSnapshot === null ||
+    typeof fields.candidateNameSnapshot !== 'string'
+  ) {
+    return 'candidateNameSnapshot is required';
   }
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  if (fields.candidateNameSnapshot !== fields.candidateNameSnapshot.trim()) {
+    return 'candidateNameSnapshot must not have leading or trailing whitespace';
+  }
+  if (
+    fields.candidateNameSnapshot.length < MIN_CANDIDATE_NAME_LENGTH ||
+    fields.candidateNameSnapshot.length > MAX_CANDIDATE_NAME_LENGTH
+  ) {
+    return `candidateNameSnapshot must be between ${MIN_CANDIDATE_NAME_LENGTH} and ${MAX_CANDIDATE_NAME_LENGTH} characters`;
+  }
+
+  if (fields.candidatePhoneSnapshot !== null) {
+    if (typeof fields.candidatePhoneSnapshot !== 'string') {
+      return 'candidatePhoneSnapshot must be a string';
+    }
+    if (
+      fields.candidatePhoneSnapshot.length === 0 ||
+      fields.candidatePhoneSnapshot !== fields.candidatePhoneSnapshot.trim()
+    ) {
+      return 'candidatePhoneSnapshot must be trimmed and non-empty when provided';
+    }
+    if (fields.candidatePhoneSnapshot.length > MAX_CANDIDATE_PHONE_LENGTH) {
+      return `candidatePhoneSnapshot cannot exceed ${MAX_CANDIDATE_PHONE_LENGTH} characters`;
+    }
+  }
+
+  if (fields.coverLetter !== null) {
+    if (typeof fields.coverLetter !== 'string') {
+      return 'coverLetter must be a string';
+    }
+    if (fields.coverLetter.length > MAX_COVER_LETTER_LENGTH) {
+      return `coverLetter cannot exceed ${MAX_COVER_LETTER_LENGTH} characters`;
+    }
+  }
+
+  if (
+    !(fields.privacyConsentAt instanceof Date) ||
+    Number.isNaN(fields.privacyConsentAt.getTime())
+  ) {
+    return 'privacyConsentAt must be a valid Date';
+  }
+
+  if (
+    fields.privacyPolicyVersion === null ||
+    typeof fields.privacyPolicyVersion !== 'string'
+  ) {
+    return 'privacyPolicyVersion is required';
+  }
+  if (fields.privacyPolicyVersion !== fields.privacyPolicyVersion.trim()) {
+    return 'privacyPolicyVersion must not have leading or trailing whitespace';
+  }
+  if (
+    fields.privacyPolicyVersion.length === 0 ||
+    fields.privacyPolicyVersion.length > MAX_PRIVACY_POLICY_VERSION_LENGTH
+  ) {
+    return `privacyPolicyVersion must be between 1 and ${MAX_PRIVACY_POLICY_VERSION_LENGTH} characters`;
+  }
+
+  return null;
 }
 
 function validateSubmissionMetadata(
@@ -75,12 +150,6 @@ function validateSubmissionMetadata(
       'candidateNameSnapshot is required',
     );
   }
-  const trimmedName = metadata.candidateNameSnapshot.trim();
-  if (trimmedName.length < 2 || trimmedName.length > 255) {
-    throw new InvalidApplicationSubmissionException(
-      'candidateNameSnapshot must be between 2 and 255 characters',
-    );
-  }
 
   let normalizedPhone: string | null = null;
   if (
@@ -93,11 +162,6 @@ function validateSubmissionMetadata(
       );
     }
     const trimmedPhone = metadata.candidatePhoneSnapshot.trim();
-    if (trimmedPhone.length > 30) {
-      throw new InvalidApplicationSubmissionException(
-        'candidatePhoneSnapshot cannot exceed 30 characters',
-      );
-    }
     normalizedPhone = trimmedPhone.length > 0 ? trimmedPhone : null;
   }
 
@@ -109,22 +173,8 @@ function validateSubmissionMetadata(
       );
     }
     const trimmedCoverLetter = metadata.coverLetter.trim();
-    if (trimmedCoverLetter.length > 10000) {
-      throw new InvalidApplicationSubmissionException(
-        'coverLetter cannot exceed 10000 characters',
-      );
-    }
     normalizedCoverLetter =
       trimmedCoverLetter.length > 0 ? trimmedCoverLetter : null;
-  }
-
-  if (
-    !(metadata.privacyConsentAt instanceof Date) ||
-    Number.isNaN(metadata.privacyConsentAt.getTime())
-  ) {
-    throw new InvalidApplicationSubmissionException(
-      'privacyConsentAt must be a valid Date',
-    );
   }
 
   if (
@@ -135,20 +185,21 @@ function validateSubmissionMetadata(
       'privacyPolicyVersion is required',
     );
   }
-  const trimmedPolicyVersion = metadata.privacyPolicyVersion.trim();
-  if (trimmedPolicyVersion.length === 0 || trimmedPolicyVersion.length > 20) {
-    throw new InvalidApplicationSubmissionException(
-      'privacyPolicyVersion must be between 1 and 20 characters',
-    );
-  }
 
-  return {
-    candidateNameSnapshot: trimmedName,
+  const normalized = {
+    candidateNameSnapshot: metadata.candidateNameSnapshot.trim(),
     candidatePhoneSnapshot: normalizedPhone,
     coverLetter: normalizedCoverLetter,
     privacyConsentAt: metadata.privacyConsentAt,
-    privacyPolicyVersion: trimmedPolicyVersion,
+    privacyPolicyVersion: metadata.privacyPolicyVersion.trim(),
   };
+
+  const validationError = getSubmissionMetadataValidationError(normalized);
+  if (validationError !== null) {
+    throw new InvalidApplicationSubmissionException(validationError);
+  }
+
+  return normalized;
 }
 
 /**
@@ -191,20 +242,26 @@ export class JobApplication {
     this._assignedRecruiterId = props.assignedRecruiterId ?? null;
     this._rejectionReason = props.rejectionReason ?? null;
     this._withdrawnReason = props.withdrawnReason ?? null;
-    this._candidateNameSnapshot = normalizeOptionalText(
-      props.candidateNameSnapshot ?? meta?.candidateNameSnapshot,
-    );
-    this._candidatePhoneSnapshot = normalizeOptionalText(
-      props.candidatePhoneSnapshot ?? meta?.candidatePhoneSnapshot,
-    );
-    this._coverLetter = normalizeOptionalText(
-      props.coverLetter ?? meta?.coverLetter,
-    );
+    this._candidateNameSnapshot =
+      props.candidateNameSnapshot !== undefined
+        ? (props.candidateNameSnapshot ?? null)
+        : (meta?.candidateNameSnapshot ?? null);
+    this._candidatePhoneSnapshot =
+      props.candidatePhoneSnapshot !== undefined
+        ? (props.candidatePhoneSnapshot ?? null)
+        : (meta?.candidatePhoneSnapshot ?? null);
+    this._coverLetter =
+      props.coverLetter !== undefined
+        ? (props.coverLetter ?? null)
+        : (meta?.coverLetter ?? null);
     this._privacyConsentAt =
-      props.privacyConsentAt ?? meta?.privacyConsentAt ?? null;
-    this._privacyPolicyVersion = normalizeOptionalText(
-      props.privacyPolicyVersion ?? meta?.privacyPolicyVersion,
-    );
+      props.privacyConsentAt !== undefined
+        ? (props.privacyConsentAt ?? null)
+        : (meta?.privacyConsentAt ?? null);
+    this._privacyPolicyVersion =
+      props.privacyPolicyVersion !== undefined
+        ? (props.privacyPolicyVersion ?? null)
+        : (meta?.privacyPolicyVersion ?? null);
     this._stageHistories = props.stageHistories ? [...props.stageHistories] : [];
     this._createdAt = props.createdAt ?? new Date();
     this._updatedAt = props.updatedAt ?? new Date();
@@ -397,12 +454,13 @@ export class JobApplication {
 
   public hasCompleteSubmissionMetadata(): boolean {
     return (
-      this._candidateNameSnapshot !== null &&
-      this._candidateNameSnapshot.length >= 2 &&
-      this._privacyConsentAt !== null &&
-      !Number.isNaN(this._privacyConsentAt.getTime()) &&
-      this._privacyPolicyVersion !== null &&
-      this._privacyPolicyVersion.length > 0
+      getSubmissionMetadataValidationError({
+        candidateNameSnapshot: this._candidateNameSnapshot,
+        candidatePhoneSnapshot: this._candidatePhoneSnapshot,
+        coverLetter: this._coverLetter,
+        privacyConsentAt: this._privacyConsentAt,
+        privacyPolicyVersion: this._privacyPolicyVersion,
+      }) === null
     );
   }
 

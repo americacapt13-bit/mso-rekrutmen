@@ -126,7 +126,7 @@ describe('Candidate Domain Layer', () => {
       assert.strictEqual(profile.portfolioUrl, null);
     });
 
-    it('should preserve all existing database fields losslessly during rehydration', () => {
+    it('should preserve all existing database fields losslessly during rehydration without silent trimming or empty-to-null conversion', () => {
       const dob = new Date('1995-04-12T00:00:00.000Z');
       const createdAt = new Date('2026-01-10T08:00:00.000Z');
       const updatedAt = new Date('2026-01-15T09:30:00.000Z');
@@ -138,35 +138,35 @@ describe('Candidate Domain Layer', () => {
         email: EmailAddress.create('siti.rahma@example.com'),
         phone: ' +628111222333 ',
         dateOfBirth: dob,
-        address: '  Jl. Sudirman No. 10, Jakarta  ',
+        address: '  Jl. Sudirman No. 10,\nJakarta  ',
         linkedinUrl: ' https://linkedin.com/in/siti-rahma ',
-        portfolioUrl: ' https://sitirahma.dev ',
+        portfolioUrl: '',
         summary: '  Backend engineer with 6 years experience  ',
         createdAt,
         updatedAt,
       });
 
-      assert.strictEqual(profile.name, 'Siti Rahma');
-      assert.strictEqual(profile.phone, '+628111222333');
+      assert.strictEqual(profile.name, '  Siti Rahma  ');
+      assert.strictEqual(profile.phone, ' +628111222333 ');
       assert.strictEqual(profile.dateOfBirth?.toISOString(), dob.toISOString());
-      assert.strictEqual(profile.address, 'Jl. Sudirman No. 10, Jakarta');
-      assert.strictEqual(profile.linkedinUrl, 'https://linkedin.com/in/siti-rahma');
-      assert.strictEqual(profile.portfolioUrl, 'https://sitirahma.dev');
-      assert.strictEqual(profile.summary, 'Backend engineer with 6 years experience');
-      assert.strictEqual(profile.headline, 'Backend engineer with 6 years experience');
+      assert.strictEqual(profile.address, '  Jl. Sudirman No. 10,\nJakarta  ');
+      assert.strictEqual(profile.linkedinUrl, ' https://linkedin.com/in/siti-rahma ');
+      assert.strictEqual(profile.portfolioUrl, '');
+      assert.strictEqual(profile.summary, '  Backend engineer with 6 years experience  ');
+      assert.strictEqual(profile.headline, '  Backend engineer with 6 years experience  ');
       assert.strictEqual(profile.createdAt, createdAt);
       assert.strictEqual(profile.updatedAt, updatedAt);
     });
 
-    it('should maintain headline backward compatibility with summary taking precedence', () => {
+    it('should maintain headline backward compatibility with summary taking precedence losslessly', () => {
       const legacyOnly = new CandidateProfile({
         id: 'cand-legacy',
         name: 'Legacy User',
         email: EmailAddress.create('legacy@example.com'),
         headline: '  Senior QA Engineer  ',
       });
-      assert.strictEqual(legacyOnly.summary, 'Senior QA Engineer');
-      assert.strictEqual(legacyOnly.headline, 'Senior QA Engineer');
+      assert.strictEqual(legacyOnly.summary, '  Senior QA Engineer  ');
+      assert.strictEqual(legacyOnly.headline, '  Senior QA Engineer  ');
 
       const bothProvided = new CandidateProfile({
         id: 'cand-both',
@@ -187,9 +187,19 @@ describe('Candidate Domain Layer', () => {
       });
       assert.strictEqual(explicitNullSummary.summary, null);
       assert.strictEqual(explicitNullSummary.headline, null);
+
+      const explicitEmptySummary = new CandidateProfile({
+        id: 'cand-empty-summary',
+        name: 'Empty Summary User',
+        email: EmailAddress.create('empty-summary@example.com'),
+        summary: '',
+        headline: 'Deprecated headline should not overwrite explicit empty summary',
+      });
+      assert.strictEqual(explicitEmptySummary.summary, '');
+      assert.strictEqual(explicitEmptySummary.headline, '');
     });
 
-    it('should preserve extended profile fields when updateDetails is called', () => {
+    it('should preserve extended persisted profile fields losslessly when unrelated updates (updateEmail / updateDetails) are called', () => {
       const dob = new Date('1994-06-20T00:00:00.000Z');
       const profile = new CandidateProfile({
         id: 'cand-preserve',
@@ -197,23 +207,31 @@ describe('Candidate Domain Layer', () => {
         email: EmailAddress.create('preserve@example.com'),
         phone: '+6281234567',
         dateOfBirth: dob,
-        address: 'Bandung',
-        linkedinUrl: 'https://linkedin.com/in/initial',
-        portfolioUrl: 'https://initial.dev',
-        summary: 'Old summary',
+        address: '  Bandung, West Java  ',
+        linkedinUrl: ' https://linkedin.com/in/initial ',
+        portfolioUrl: '',
+        summary: '  Old persisted summary  ',
       });
 
+      const emailUpdatedAt = new Date('2026-12-03T09:00:00.000Z');
+      profile.updateEmail(EmailAddress.create('corrected@example.com'), emailUpdatedAt);
+      assert.strictEqual(profile.email.getValue(), 'corrected@example.com');
+      assert.strictEqual(profile.summary, '  Old persisted summary  ');
+      assert.strictEqual(profile.address, '  Bandung, West Java  ');
+      assert.strictEqual(profile.linkedinUrl, ' https://linkedin.com/in/initial ');
+      assert.strictEqual(profile.portfolioUrl, '');
+
       const updatedAt = new Date('2026-12-03T10:00:00.000Z');
-      profile.updateDetails('Updated Name', '+6289876543', 'New summary', updatedAt);
+      profile.updateDetails('  Updated Name  ', ' +6289876543 ', ' New summary ', updatedAt);
 
       assert.strictEqual(profile.name, 'Updated Name');
       assert.strictEqual(profile.phone, '+6289876543');
       assert.strictEqual(profile.summary, 'New summary');
       assert.strictEqual(profile.headline, 'New summary');
       assert.strictEqual(profile.dateOfBirth?.toISOString(), dob.toISOString());
-      assert.strictEqual(profile.address, 'Bandung');
-      assert.strictEqual(profile.linkedinUrl, 'https://linkedin.com/in/initial');
-      assert.strictEqual(profile.portfolioUrl, 'https://initial.dev');
+      assert.strictEqual(profile.address, '  Bandung, West Java  ');
+      assert.strictEqual(profile.linkedinUrl, ' https://linkedin.com/in/initial ');
+      assert.strictEqual(profile.portfolioUrl, '');
       assert.strictEqual(profile.updatedAt, updatedAt);
     });
 

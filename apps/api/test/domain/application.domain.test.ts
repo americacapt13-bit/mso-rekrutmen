@@ -430,7 +430,7 @@ describe('Application Domain Layer', () => {
       );
     });
 
-    it('should preserve existing operational and submission metadata losslessly on rehydration and stage transitions', () => {
+    it('should preserve existing operational and submission metadata losslessly on rehydration (including whitespace/empty coverLetter) and stage transitions', () => {
       const appliedAt = new Date('2026-11-20T08:00:00.000Z');
       const stageChangedAt = new Date('2026-11-21T09:00:00.000Z');
       const consentAt = new Date('2026-11-20T07:59:00.000Z');
@@ -448,7 +448,7 @@ describe('Application Domain Layer', () => {
         withdrawnReason: null,
         candidateNameSnapshot: 'Ani Wijaya',
         candidatePhoneSnapshot: '+628555000111',
-        coverLetter: 'Cover letter text',
+        coverLetter: '  Line 1\n  Line 2  ',
         privacyConsentAt: consentAt,
         privacyPolicyVersion: '2026-01',
       });
@@ -457,7 +457,7 @@ describe('Application Domain Layer', () => {
       assert.strictEqual(rehydrated.currentStageChangedAt, stageChangedAt);
       assert.strictEqual(rehydrated.candidateNameSnapshot, 'Ani Wijaya');
       assert.strictEqual(rehydrated.candidatePhoneSnapshot, '+628555000111');
-      assert.strictEqual(rehydrated.coverLetter, 'Cover letter text');
+      assert.strictEqual(rehydrated.coverLetter, '  Line 1\n  Line 2  ');
       assert.strictEqual(rehydrated.privacyConsentAt, consentAt);
       assert.strictEqual(rehydrated.privacyPolicyVersion, '2026-01');
       assert.strictEqual(rehydrated.hasCompleteSubmissionMetadata(), true);
@@ -475,7 +475,91 @@ describe('Application Domain Layer', () => {
       assert.strictEqual(rehydrated.rejectionReason, 'Qualifications mismatch');
       assert.strictEqual(rehydrated.assignedRecruiterId, 'rec-42');
       assert.strictEqual(rehydrated.candidateNameSnapshot, 'Ani Wijaya');
+      assert.strictEqual(rehydrated.coverLetter, '  Line 1\n  Line 2  ');
       assert.strictEqual(rehydrated.privacyPolicyVersion, '2026-01');
+
+      // Empty persisted coverLetter string is preserved losslessly (not silently coerced to null)
+      const withEmptyCoverLetter = new JobApplication({
+        id: 'app-empty-cl',
+        applicationNumber: ApplicationNumber.create('APP-20261120-K9X2C'),
+        candidateId: 'cand-1',
+        vacancyId: 'vac-1',
+        status: 'SUBMITTED',
+        submittedAt: appliedAt,
+        candidateNameSnapshot: 'Ani Wijaya',
+        candidatePhoneSnapshot: null,
+        coverLetter: '',
+        privacyConsentAt: consentAt,
+        privacyPolicyVersion: '2026-01',
+      });
+      assert.strictEqual(withEmptyCoverLetter.coverLetter, '');
+    });
+
+    it('should enforce full submission metadata constraints in hasCompleteSubmissionMetadata() guard (positive, negative, and boundary cases)', () => {
+      const now = new Date('2026-12-03T04:00:00.000Z');
+      const makeApp = (overrides: Partial<ConstructorParameters<typeof JobApplication>[0]>) =>
+        new JobApplication({
+          id: 'app-guard',
+          applicationNumber: ApplicationNumber.create('APP-20261203-G1234'),
+          candidateId: 'cand-1',
+          vacancyId: 'vac-1',
+          status: 'SUBMITTED',
+          submittedAt: now,
+          candidateNameSnapshot: 'Li',
+          candidatePhoneSnapshot: null,
+          coverLetter: null,
+          privacyConsentAt: now,
+          privacyPolicyVersion: 'v',
+          ...overrides,
+        });
+
+      // Positive boundary: exact min lengths (name=2, policy=1, phone=null, coverLetter=null)
+      assert.strictEqual(makeApp({}).hasCompleteSubmissionMetadata(), true);
+
+      // Positive boundary: exact max lengths (name=255, phone=30, coverLetter=10000, policy=20)
+      assert.strictEqual(
+        makeApp({
+          candidateNameSnapshot: 'A'.repeat(255),
+          candidatePhoneSnapshot: '1'.repeat(30),
+          coverLetter: 'C'.repeat(10000),
+          privacyPolicyVersion: 'P'.repeat(20),
+        }).hasCompleteSubmissionMetadata(),
+        true,
+      );
+
+      // Negative: legacy object missing metadata
+      assert.strictEqual(
+        makeApp({
+          candidateNameSnapshot: null,
+          privacyConsentAt: null,
+          privacyPolicyVersion: null,
+        }).hasCompleteSubmissionMetadata(),
+        false,
+      );
+
+      // Negative: candidateNameSnapshot violations (<2, >255, whitespace-only, untrimmed)
+      assert.strictEqual(makeApp({ candidateNameSnapshot: 'A' }).hasCompleteSubmissionMetadata(), false);
+      assert.strictEqual(makeApp({ candidateNameSnapshot: 'A'.repeat(256) }).hasCompleteSubmissionMetadata(), false);
+      assert.strictEqual(makeApp({ candidateNameSnapshot: '   ' }).hasCompleteSubmissionMetadata(), false);
+      assert.strictEqual(makeApp({ candidateNameSnapshot: '  Budi  ' }).hasCompleteSubmissionMetadata(), false);
+
+      // Negative: candidatePhoneSnapshot violations (>30, empty string, untrimmed)
+      assert.strictEqual(makeApp({ candidatePhoneSnapshot: '1'.repeat(31) }).hasCompleteSubmissionMetadata(), false);
+      assert.strictEqual(makeApp({ candidatePhoneSnapshot: '' }).hasCompleteSubmissionMetadata(), false);
+      assert.strictEqual(makeApp({ candidatePhoneSnapshot: ' +628123 ' }).hasCompleteSubmissionMetadata(), false);
+
+      // Negative: coverLetter > 10,000 chars
+      assert.strictEqual(makeApp({ coverLetter: 'C'.repeat(10001) }).hasCompleteSubmissionMetadata(), false);
+
+      // Negative: invalid privacyConsentAt Date
+      assert.strictEqual(makeApp({ privacyConsentAt: new Date('invalid') }).hasCompleteSubmissionMetadata(), false);
+      assert.strictEqual(makeApp({ privacyConsentAt: null }).hasCompleteSubmissionMetadata(), false);
+
+      // Negative: privacyPolicyVersion violations (empty, whitespace, untrimmed, >20)
+      assert.strictEqual(makeApp({ privacyPolicyVersion: '' }).hasCompleteSubmissionMetadata(), false);
+      assert.strictEqual(makeApp({ privacyPolicyVersion: '   ' }).hasCompleteSubmissionMetadata(), false);
+      assert.strictEqual(makeApp({ privacyPolicyVersion: ' v1.0 ' }).hasCompleteSubmissionMetadata(), false);
+      assert.strictEqual(makeApp({ privacyPolicyVersion: 'P'.repeat(21) }).hasCompleteSubmissionMetadata(), false);
     });
 
     it('should allow null actor ONLY for initial public SUBMITTED history and require actor for internal transitions', () => {

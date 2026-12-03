@@ -92,7 +92,8 @@ Every disposable schema target was guarded with strict regex validation (`/^stag
 
 - **Command:** `cd apps/api; npx tsx "<scratch>/verify-stage-4b3-pg.ts"`
 - **Exit Code:** `0`
-- **Live PostgreSQL Verification Cases Passed:** `12 / 12`
+- **Live PostgreSQL Verification Script Blocks Passed:** `12 / 12` (`11` schema/constraint/index/preservation blocks in `stage4b3_verify_83e1475d` + `1` separate preflight rollback block in `stage4b3_rollback_58b47f6a`)
+- **Documented Positive/Negative Matrix Scenarios Passed:** `13 / 13` (`12` constraint/index/preservation scenarios + `1` separate rollback scenario)
 
 ### 5.1 Catalog Inspection (`stage4b3_verify_83e1475d`)
 
@@ -118,7 +119,7 @@ Every disposable schema target was guarded with strict regex validation (`/^stag
     - `chk_email_outbox_lease_pair`
     - `chk_email_outbox_sent_consistency`
 
-### 5.2 Positive and Negative Test Cases Matrix
+### 5.2 Positive and Negative Scenario Matrix (12 Constraint/Preservation Scenarios + 1 Rollback Scenario)
 
 | # | Area | Case | Expected PostgreSQL Outcome | Observed Result |
 | :-: | --- | --- | --- | --- |

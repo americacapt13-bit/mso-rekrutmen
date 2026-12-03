@@ -11,8 +11,11 @@ export interface CandidateFilterParams extends PaginationParams {
 }
 
 /**
- * Non-PII candidate summary projection for internal list views (`candidates.read`).
- * Intentionally excludes phone, dateOfBirth, address, linkedinUrl, portfolioUrl, and CV metadata.
+ * Restricted candidate summary projection for internal list views (`candidates.read`).
+ * Includes candidate name and email (personal data permitted by the approved `candidates.read` contract),
+ * while intentionally excluding sensitive PII and extended profile/document fields
+ * (`phone`, `dateOfBirth`, `address`, `linkedinUrl`, `portfolioUrl`, and CV metadata)
+ * that require `candidates.read_pii` and resource-scope authorization.
  */
 export interface CandidateSummaryProjection {
   readonly id: string;
