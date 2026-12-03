@@ -59,6 +59,55 @@ const DEFAULT_FS_OPS: LocalStorageFsOps = {
   readFile: fs.readFile,
 };
 
+interface FileIdentity {
+  readonly dev: bigint;
+  readonly ino: bigint;
+}
+
+function extractRegularFileIdentity(
+  stat: {
+    readonly dev: number | bigint;
+    readonly ino: number | bigint;
+    isSymbolicLink(): boolean;
+    isFile(): boolean;
+  } | null,
+): FileIdentity | null {
+  if (!stat || stat.isSymbolicLink() || !stat.isFile()) {
+    return null;
+  }
+  const dev = typeof stat.dev === 'bigint' ? stat.dev : BigInt(stat.dev);
+  const ino = typeof stat.ino === 'bigint' ? stat.ino : BigInt(stat.ino);
+  // Zero inode indicates filesystem/platform cannot provide reliable file identity
+  if (ino <= 0n) {
+    return null;
+  }
+  return { dev, ino };
+}
+
+function isSameFileIdentity(
+  a: FileIdentity | null,
+  b: FileIdentity | null,
+): boolean {
+  return a !== null && b !== null && a.dev === b.dev && a.ino === b.ino;
+}
+
+function buildAncestorChain(existingDirPath: string): string[] {
+  const resolved = path.resolve(existingDirPath);
+  const parsedRoot = path.parse(resolved).root;
+  const rel = path.relative(parsedRoot, resolved);
+  if (!rel) {
+    return [parsedRoot];
+  }
+  const parts = rel.split(path.sep).filter((seg) => seg.length > 0);
+  const chain: string[] = [];
+  let current = parsedRoot;
+  for (const part of parts) {
+    current = path.join(current, part);
+    chain.push(current);
+  }
+  return chain;
+}
+
 function normalizePathForCompare(p: string): string {
   const resolved = path.resolve(p);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
@@ -201,7 +250,25 @@ export class LocalPrivateFileStorageAdapter
       );
     }
 
-    // 2. Canonicalize the validated nearest existing ancestor
+    // 2. Validate EVERY existing ancestor component from filesystem root down to cursor (R-02)
+    const ancestorChain = buildAncestorChain(cursor);
+    for (const component of ancestorChain) {
+      let componentStat;
+      try {
+        componentStat = await this.fsOps.lstat(component);
+      } catch {
+        throw new StorageOperationException(
+          'Failed to inspect private storage directory ancestor chain.',
+        );
+      }
+      if (componentStat.isSymbolicLink() || !componentStat.isDirectory()) {
+        throw new StorageContainmentException(
+          'Storage root ancestor chain contains a symbolic link, junction, or non-directory.',
+        );
+      }
+    }
+
+    // 3. Canonicalize and verify identity of the validated nearest existing ancestor
     let currentCanonical: string;
     try {
       currentCanonical = await this.fsOps.realpath(cursor);
@@ -210,8 +277,16 @@ export class LocalPrivateFileStorageAdapter
         'Failed to resolve canonical path for private storage ancestor.',
       );
     }
+    if (
+      normalizePathForCompare(currentCanonical) !==
+      normalizePathForCompare(cursor)
+    ) {
+      throw new StorageContainmentException(
+        'Private storage ancestor resolved through a prohibited alias.',
+      );
+    }
 
-    // 3. Create missing segments one-by-one (non-recursive) and revalidate each segment
+    // 4. Create missing segments one-by-one (non-recursive) and revalidate each segment
     for (let i = missingSegments.length - 1; i >= 0; i -= 1) {
       const segment = missingSegments[i];
       if (!segment) {
@@ -313,10 +388,17 @@ export class LocalPrivateFileStorageAdapter
 
     let handle: fs.FileHandle | null = null;
     let fileCreatedByThisCall = false;
+    let createdFileIdentity: FileIdentity | null = null;
 
     try {
       handle = await this.fsOps.open(targetPath, 'wx', 0o640);
       fileCreatedByThisCall = true;
+      try {
+        const handleStat = await handle.stat({ bigint: true });
+        createdFileIdentity = extractRegularFileIdentity(handleStat);
+      } catch {
+        createdFileIdentity = null;
+      }
 
       let totalWritten = 0;
       while (totalWritten < input.content.byteLength) {
@@ -358,11 +440,33 @@ export class LocalPrivateFileStorageAdapter
         }
       }
       if (fileCreatedByThisCall) {
-        try {
-          await this.fsOps.unlink(targetPath);
-        } catch {
+        let canSafelyUnlink = false;
+        if (createdFileIdentity !== null) {
+          try {
+            const currentStat = await this.fsOps.lstat(targetPath, {
+              bigint: true,
+            });
+            const currentIdentity = extractRegularFileIdentity(currentStat);
+            canSafelyUnlink = isSameFileIdentity(
+              currentIdentity,
+              createdFileIdentity,
+            );
+          } catch {
+            canSafelyUnlink = false;
+          }
+        }
+
+        if (canSafelyUnlink) {
+          try {
+            await this.fsOps.unlink(targetPath);
+          } catch {
+            this.logger.warn(
+              `Partial quarantine file cleanup failed for key "${storageKey}"; manual/reaper recovery required.`,
+            );
+          }
+        } else {
           this.logger.warn(
-            `Partial quarantine file cleanup failed for key "${storageKey}"; manual/reaper recovery required.`,
+            `Skipped partial quarantine file cleanup for key "${storageKey}" because file identity could not be verified as owned by this operation; manual/reaper recovery required.`,
           );
         }
       }
@@ -409,7 +513,7 @@ export class LocalPrivateFileStorageAdapter
 
     let sourceStat;
     try {
-      sourceStat = await this.fsOps.lstat(sourcePath);
+      sourceStat = await this.fsOps.lstat(sourcePath, { bigint: true });
     } catch (error) {
       const errCode = (error as NodeJS.ErrnoException | undefined)?.code;
       if (errCode === 'ENOENT') {
@@ -427,6 +531,7 @@ export class LocalPrivateFileStorageAdapter
         'Quarantine source is not a regular file.',
       );
     }
+    const originalSourceIdentity = extractRegularFileIdentity(sourceStat);
 
     const fileName = quarantineKey.slice(`${QUARANTINE_RESUMES_PREFIX}/`.length);
     const cleanKey = `${CLEAN_RESUMES_PREFIX}/${fileName}`;
@@ -484,16 +589,39 @@ export class LocalPrivateFileStorageAdapter
       );
 
       if (destCreatedByThisCall) {
-        // Confirm source still exists before compensating so we NEVER delete the only remaining valid file
-        let sourceStillPresent = false;
-        try {
-          const checkStat = await this.fsOps.lstat(sourcePath);
-          sourceStillPresent = !checkStat.isSymbolicLink() && checkStat.isFile();
-        } catch {
-          sourceStillPresent = false;
+        // Revalidate containment and verify BOTH source and destination file identities (dev + ino)
+        // before compensating, so we NEVER delete a replacement file or the only remaining valid copy.
+        let canSafelyCompensate = false;
+        if (originalSourceIdentity !== null) {
+          try {
+            const revalidatedSource =
+              await this.resolveContainedTargetPath(quarantineKey);
+            const revalidatedDest =
+              await this.resolveContainedTargetPath(cleanKey);
+            const currentSourceStat = await this.fsOps.lstat(
+              revalidatedSource,
+              { bigint: true },
+            );
+            const currentDestStat = await this.fsOps.lstat(revalidatedDest, {
+              bigint: true,
+            });
+            const currentSourceIdentity =
+              extractRegularFileIdentity(currentSourceStat);
+            const currentDestIdentity =
+              extractRegularFileIdentity(currentDestStat);
+
+            canSafelyCompensate =
+              isSameFileIdentity(
+                currentSourceIdentity,
+                originalSourceIdentity,
+              ) &&
+              isSameFileIdentity(currentDestIdentity, originalSourceIdentity);
+          } catch {
+            canSafelyCompensate = false;
+          }
         }
 
-        if (sourceStillPresent) {
+        if (canSafelyCompensate) {
           try {
             await this.fsOps.unlink(destPath);
           } catch {
@@ -503,7 +631,7 @@ export class LocalPrivateFileStorageAdapter
           }
         } else {
           this.logger.warn(
-            `Ambiguous promotion outcome: unable to verify quarantine key "${quarantineKey}" after unlink failure; preserving clean key "${cleanKey}" to avoid data loss; manual reconciliation required.`,
+            `Ambiguous promotion outcome: file identity verification could not prove safe compensation for quarantine key "${quarantineKey}" and clean key "${cleanKey}"; preserving existing files to avoid data loss; manual reconciliation required.`,
           );
         }
       }

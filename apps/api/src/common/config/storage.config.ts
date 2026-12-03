@@ -59,6 +59,40 @@ function isSameOrSubPath(parentDir: string, candidatePath: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+function buildAncestorChain(existingDirPath: string): string[] {
+  const resolved = path.resolve(existingDirPath);
+  const parsedRoot = path.parse(resolved).root;
+  const rel = path.relative(parsedRoot, resolved);
+  if (!rel) {
+    return [parsedRoot];
+  }
+  const parts = rel.split(path.sep).filter((seg) => seg.length > 0);
+  const chain: string[] = [];
+  let current = parsedRoot;
+  for (const part of parts) {
+    current = path.join(current, part);
+    chain.push(current);
+  }
+  return chain;
+}
+
+function assertEntireExistingAncestorChainSafeSync(existingPath: string): void {
+  const chain = buildAncestorChain(existingPath);
+  for (const component of chain) {
+    const stat = fs.lstatSync(component);
+    if (stat.isSymbolicLink()) {
+      throw new Error(
+        'FILE_STORAGE_ROOT ancestor chain contains a prohibited symbolic link or junction.',
+      );
+    }
+    if (!stat.isDirectory()) {
+      throw new Error(
+        'FILE_STORAGE_ROOT ancestor chain contains a non-directory component.',
+      );
+    }
+  }
+}
+
 function resolveCanonicalPathThroughNearestExistingAncestor(
   targetPath: string,
 ): { readonly canonicalPath: string; readonly targetExists: boolean } {
@@ -70,7 +104,6 @@ function resolveCanonicalPathThroughNearestExistingAncestor(
     try {
       const stat = fs.lstatSync(cursor);
       if (missingSegments.length === 0) {
-        // Target itself exists: reject if it is a symbolic link or non-directory
         if (stat.isSymbolicLink()) {
           throw new Error(
             'FILE_STORAGE_ROOT must not be a symbolic link or junction.',
@@ -93,7 +126,20 @@ function resolveCanonicalPathThroughNearestExistingAncestor(
           );
         }
       }
+
+      // Validate EVERY existing ancestor component from filesystem root down to cursor (R-02/R-03)
+      assertEntireExistingAncestorChainSafeSync(cursor);
+
       const realAncestor = fs.realpathSync(cursor);
+      if (
+        normalizePathForCompare(realAncestor) !==
+        normalizePathForCompare(cursor)
+      ) {
+        throw new Error(
+          'FILE_STORAGE_ROOT ancestor chain resolves through a prohibited alias.',
+        );
+      }
+
       const canonicalPath =
         missingSegments.length === 0
           ? realAncestor

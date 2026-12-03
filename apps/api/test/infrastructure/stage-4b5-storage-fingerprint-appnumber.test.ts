@@ -28,15 +28,22 @@ import {
 } from '../../src/infrastructure/services';
 
 interface ZipEntrySpec {
-  readonly name: string;
+  readonly name: string | Buffer;
   readonly content: Buffer;
   readonly compress?: boolean;
   readonly flags?: number;
+  readonly localFlags?: number;
+  readonly localMethod?: number;
+  readonly localName?: string | Buffer;
   readonly declaredUncompressedSize?: number;
+  readonly overrideCrc32?: number;
+  readonly externalFileAttributes?: number;
+  readonly useDataDescriptor?: boolean;
+  readonly rawCompressedPayload?: Buffer;
 }
 
 /**
- * Builds a minimal, spec-compliant ZIP archive in memory for deterministic DOCX testing.
+ * Builds a minimal, spec-compliant (or intentionally mutated) ZIP archive in memory for deterministic DOCX testing.
  */
 function buildZipBuffer(entries: readonly ZipEntrySpec[]): Buffer {
   const localParts: Buffer[] = [];
@@ -44,33 +51,58 @@ function buildZipBuffer(entries: readonly ZipEntrySpec[]): Buffer {
   let offset = 0;
 
   for (const entry of entries) {
-    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const nameBuf = Buffer.isBuffer(entry.name)
+      ? entry.name
+      : Buffer.from(entry.name, 'utf8');
+    const localNameBuf =
+      entry.localName !== undefined
+        ? Buffer.isBuffer(entry.localName)
+          ? entry.localName
+          : Buffer.from(entry.localName, 'utf8')
+        : nameBuf;
     const useDeflate = entry.compress ?? true;
     const method = useDeflate ? 8 : 0;
-    const payload = useDeflate ? deflateRawSync(entry.content) : entry.content;
-    const checksum = crc32(entry.content);
+    const localMethod = entry.localMethod ?? method;
+    const payload =
+      entry.rawCompressedPayload ??
+      (useDeflate ? deflateRawSync(entry.content) : entry.content);
+    const checksum = entry.overrideCrc32 ?? crc32(entry.content);
     const uncompressedSize =
       entry.declaredUncompressedSize ?? entry.content.length;
-    const flags = entry.flags ?? 0;
+    const baseFlags = (entry.flags ?? 0) | (entry.useDataDescriptor ? 0x0008 : 0);
+    const localFlags = entry.localFlags ?? baseFlags;
+    const externalAttr = entry.externalFileAttributes ?? 0;
 
     const localHeader = Buffer.alloc(30);
     localHeader.writeUInt32LE(0x04034b50, 0);
     localHeader.writeUInt16LE(20, 4);
-    localHeader.writeUInt16LE(flags, 6);
-    localHeader.writeUInt16LE(method, 8);
-    localHeader.writeUInt32LE(checksum, 14);
-    localHeader.writeUInt32LE(payload.length, 18);
-    localHeader.writeUInt32LE(uncompressedSize, 22);
-    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(localFlags, 6);
+    localHeader.writeUInt16LE(localMethod, 8);
+    localHeader.writeUInt32LE(entry.useDataDescriptor ? 0 : checksum, 14);
+    localHeader.writeUInt32LE(entry.useDataDescriptor ? 0 : payload.length, 18);
+    localHeader.writeUInt32LE(
+      entry.useDataDescriptor ? 0 : uncompressedSize,
+      22,
+    );
+    localHeader.writeUInt16LE(localNameBuf.length, 26);
     localHeader.writeUInt16LE(0, 28);
 
-    localParts.push(localHeader, nameBuf, payload);
+    const partsForEntry: Buffer[] = [localHeader, localNameBuf, payload];
+    if (entry.useDataDescriptor) {
+      const dd = Buffer.alloc(16);
+      dd.writeUInt32LE(0x08074b50, 0);
+      dd.writeUInt32LE(checksum, 4);
+      dd.writeUInt32LE(payload.length, 8);
+      dd.writeUInt32LE(uncompressedSize, 12);
+      partsForEntry.push(dd);
+    }
+    localParts.push(...partsForEntry);
 
     const cdHeader = Buffer.alloc(46);
     cdHeader.writeUInt32LE(0x02014b50, 0);
-    cdHeader.writeUInt16LE(20, 4);
+    cdHeader.writeUInt16LE(3 << 8 | 20, 4); // version made by: Unix (3)
     cdHeader.writeUInt16LE(20, 6);
-    cdHeader.writeUInt16LE(flags, 8);
+    cdHeader.writeUInt16LE(baseFlags, 8);
     cdHeader.writeUInt16LE(method, 10);
     cdHeader.writeUInt32LE(checksum, 16);
     cdHeader.writeUInt32LE(payload.length, 20);
@@ -80,11 +112,11 @@ function buildZipBuffer(entries: readonly ZipEntrySpec[]): Buffer {
     cdHeader.writeUInt16LE(0, 32);
     cdHeader.writeUInt16LE(0, 34);
     cdHeader.writeUInt16LE(0, 36);
-    cdHeader.writeUInt32LE(0, 38);
+    cdHeader.writeUInt32LE(externalAttr, 38);
     cdHeader.writeUInt32LE(offset, 42);
 
     cdParts.push(cdHeader, nameBuf);
-    offset += localHeader.length + nameBuf.length + payload.length;
+    offset += partsForEntry.reduce((sum, b) => sum + b.length, 0);
   }
 
   const cdBuffer = Buffer.concat(cdParts);
@@ -423,14 +455,61 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
         'UNMODIFIED_SENTINEL',
       );
     });
+
+    it('should reject higher-ancestor junction/symlink even when the nearest existing directory is a normal directory (R-02/R-03)', async () => {
+      const externalTarget = path.join(tempTestRoot, 'r02-higher-external');
+      const normalDescendant = path.join(externalTarget, 'existing-normal-dir');
+      await fs.mkdir(normalDescendant, { recursive: true });
+      const sentinel = path.join(normalDescendant, 'sentinel.txt');
+      await fs.writeFile(sentinel, 'HIGHER_ANCESTOR_SENTINEL', 'utf8');
+
+      const authorizedParent = path.join(tempTestRoot, 'r02-higher-auth-parent');
+      await fs.mkdir(authorizedParent, { recursive: true });
+      const higherAlias = path.join(authorizedParent, 'alias-to-external');
+      await fs.symlink(
+        externalTarget,
+        higherAlias,
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+
+      // Missing root below higher ancestor junction -> rejected at config resolution with zero side effects
+      const missingBelowAlias = path.join(
+        higherAlias,
+        'existing-normal-dir',
+        'missing-storage-root',
+      );
+      assert.throws(() =>
+        resolveFileStorageRoot({ FILE_STORAGE_ROOT: missingBelowAlias }),
+      );
+      await assert.rejects(() =>
+        fs.stat(path.join(normalDescendant, 'missing-storage-root')),
+      );
+
+      // Existing normal root below higher ancestor junction -> also rejected!
+      const existingBelowAlias = path.join(higherAlias, 'existing-normal-dir');
+      assert.throws(() =>
+        resolveFileStorageRoot({ FILE_STORAGE_ROOT: existingBelowAlias }),
+      );
+
+      assert.strictEqual(
+        await fs.readFile(sentinel, 'utf8'),
+        'HIGHER_ANCESTOR_SENTINEL',
+      );
+    });
   });
 
-  describe('B. Resume File Validation (PDF, DOCX, Size, Archive Limits, Filename)', () => {
+  describe('B. Resume File Validation (PDF, DOCX via yauzl + fast-xml-parser, Size, Archive Limits, Filename)', () => {
     const validator = new ResumeFileValidator();
+    const validateDocx = (content: Uint8Array) =>
+      validator.validate({
+        content,
+        originalFilename: 'resume.docx',
+        declaredMimeType: APPROVED_RESUME_MIME_TYPES.docx,
+      });
 
-    it('should accept valid PDF, exact 5 MiB PDF, and valid DOCX with PENDING initial scan status', () => {
+    it('should accept valid PDF, exact 5 MiB PDF, and valid representative DOCX with PENDING initial scan status without mutating bytes', async () => {
       const validPdf = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
-      const resPdf = validator.validate({
+      const resPdf = await validator.validate({
         content: validPdf,
         originalFilename: '  Jane_Doe_CV.pdf  ',
         declaredMimeType: APPROVED_RESUME_MIME_TYPES.pdf,
@@ -441,29 +520,73 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
       assert.strictEqual(resPdf.sha256, computeSha256Hex(validPdf));
       assert.strictEqual(resPdf.initialScanStatus, 'PENDING');
 
-      // Exact 5 MiB boundary accepted
       const exactMaxPdf = Buffer.alloc(MAX_RESUME_SIZE_BYTES, 0x20);
       Buffer.from('%PDF-1.4\n').copy(exactMaxPdf, 0);
-      const resMax = validator.validate({
+      const resMax = await validator.validate({
         content: exactMaxPdf,
         originalFilename: 'max.pdf',
         declaredMimeType: APPROVED_RESUME_MIME_TYPES.pdf,
       });
       assert.strictEqual(resMax.sizeBytes, MAX_RESUME_SIZE_BYTES);
 
-      // Valid DOCX accepted
       const validDocx = buildValidDocxBuffer();
-      const resDocx = validator.validate({
-        content: validDocx,
-        originalFilename: 'resume.docx',
-        declaredMimeType: APPROVED_RESUME_MIME_TYPES.docx,
-      });
+      const beforeHex = computeSha256Hex(validDocx);
+      const resDocx = await validateDocx(validDocx);
       assert.strictEqual(resDocx.extension, 'docx');
       assert.strictEqual(resDocx.initialScanStatus, 'PENDING');
+      assert.strictEqual(computeSha256Hex(validDocx), beforeHex);
     });
 
-    it('should reject empty, oversized (5 MiB + 1), unsupported extension, MIME mismatch, and invalid PDF signature', () => {
-      assert.throws(
+    it('should accept DOCX with default WordprocessingML namespace, stored/deflated entries, data descriptors, and UTF-8/UTF-16LE BOM', async () => {
+      const defaultNsDoc =
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<document xmlns="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+        '<body><p><r><t>Default Namespace</t></r></p></body>' +
+        '</document>';
+      const defaultNsDocx = buildValidDocxBuffer({ documentXml: defaultNsDoc });
+      const resDefault = await validateDocx(defaultNsDocx);
+      assert.strictEqual(resDefault.extension, 'docx');
+
+      // Stored + data descriptor + UTF-16LE BOM document.xml
+      const utf16Xml = Buffer.concat([
+        Buffer.from([0xff, 0xfe]),
+        Buffer.from(
+          '<?xml version="1.0" encoding="UTF-16"?>' +
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>',
+          'utf16le',
+        ),
+      ]);
+      const ddDocx = buildZipBuffer([
+        {
+          name: '[Content_Types].xml',
+          content: Buffer.from(
+            '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+            'utf8',
+          ),
+          compress: false,
+        },
+        {
+          name: '_rels/.rels',
+          content: Buffer.from(
+            '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+            'utf8',
+          ),
+          compress: true,
+          useDataDescriptor: true,
+        },
+        {
+          name: 'word/document.xml',
+          content: utf16Xml,
+          compress: true,
+          useDataDescriptor: true,
+        },
+      ]);
+      const resDd = await validateDocx(ddDocx);
+      assert.strictEqual(resDd.extension, 'docx');
+    });
+
+    it('should reject empty, oversized (5 MiB + 1), unsupported extension, MIME mismatch, and invalid PDF signature', async () => {
+      await assert.rejects(
         () =>
           validator.validate({
             content: new Uint8Array(0),
@@ -476,7 +599,7 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
 
       const oversized = Buffer.alloc(MAX_RESUME_SIZE_BYTES + 1, 0x20);
       Buffer.from('%PDF-1.7\n').copy(oversized, 0);
-      assert.throws(
+      await assert.rejects(
         () =>
           validator.validate({
             content: oversized,
@@ -488,7 +611,7 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
           err.code === 'FILE_TOO_LARGE',
       );
 
-      assert.throws(
+      await assert.rejects(
         () =>
           validator.validate({
             content: Buffer.from('%PDF-1.7\n'),
@@ -500,7 +623,7 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
           err.code === 'UNSUPPORTED_FILE_TYPE',
       );
 
-      assert.throws(
+      await assert.rejects(
         () =>
           validator.validate({
             content: Buffer.from('%PDF-1.7\n'),
@@ -512,7 +635,7 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
           err.code === 'MIME_TYPE_MISMATCH',
       );
 
-      assert.throws(
+      await assert.rejects(
         () =>
           validator.validate({
             content: Buffer.from('NOT A PDF FILE CONTENT'),
@@ -525,49 +648,147 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
       );
     });
 
-    it('should reject generic ZIP, corrupted ZIP, missing OOXML, traversal, duplicate, macro, entry-limit, expansion-ratio, and unsafe XML DOCX files', () => {
-      const validateDocx = (content: Buffer) =>
-        validator.validate({
-          content,
-          originalFilename: 'bad.docx',
-          declaredMimeType: APPROVED_RESUME_MIME_TYPES.docx,
-        });
-
+    it('should reject malformed ZIP containers, central/local mismatches, bad CRC32 on non-mandatory entries, symlinks, invalid UTF-8 names, and encryption (R-01)', async () => {
       // Generic ZIP disguised as DOCX
-      const genericZip = buildZipBuffer([
-        { name: 'hello.txt', content: Buffer.from('hello world') },
-      ]);
-      assert.throws(() => validateDocx(genericZip), ResumeFileValidationException);
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildZipBuffer([
+              { name: 'hello.txt', content: Buffer.from('hello world') },
+            ]),
+          ),
+        ResumeFileValidationException,
+      );
 
-      // Corrupted ZIP
-      assert.throws(
+      // Truncated/corrupted ZIP
+      await assert.rejects(
         () => validateDocx(Buffer.from('PK\x03\x04corrupted-bytes')),
         ResumeFileValidationException,
       );
 
-      // Unsafe traversal entry
-      const traversalDocx = buildValidDocxBuffer({
+      // Corrupted CRC32 on a non-mandatory entry (proves ALL entries are verified!)
+      const badNonMandatoryCrc = buildValidDocxBuffer({
         extraEntries: [
-          { name: '../evil.xml', content: Buffer.from('<x/>') },
+          {
+            name: 'word/styles.xml',
+            content: Buffer.from('<styles/>'),
+            overrideCrc32: 0xdeadbeef,
+          },
         ],
       });
-      assert.throws(() => validateDocx(traversalDocx), ResumeFileValidationException);
+      await assert.rejects(
+        () => validateDocx(badNonMandatoryCrc),
+        ResumeFileValidationException,
+      );
 
-      // Duplicate critical entry
+      // Central vs local filename mismatch
+      const nameMismatch = buildValidDocxBuffer({
+        extraEntries: [
+          {
+            name: 'word/extra.xml',
+            localName: 'word/other.xml',
+            content: Buffer.from('<x/>'),
+          },
+        ],
+      });
+      await assert.rejects(
+        () => validateDocx(nameMismatch),
+        ResumeFileValidationException,
+      );
+
+      // Local vs central compression method mismatch
+      const methodMismatch = buildValidDocxBuffer({
+        extraEntries: [
+          {
+            name: 'word/extra.xml',
+            content: Buffer.from('<x/>'),
+            compress: true,
+            localMethod: 0,
+          },
+        ],
+      });
+      await assert.rejects(
+        () => validateDocx(methodMismatch),
+        ResumeFileValidationException,
+      );
+
+      // Encrypted entry (bit 0 = 0x0001)
+      const encryptedDocx = buildValidDocxBuffer({
+        extraEntries: [
+          { name: 'word/secret.xml', content: Buffer.from('<x/>'), flags: 0x0001 },
+        ],
+      });
+      await assert.rejects(
+        () => validateDocx(encryptedDocx),
+        ResumeFileValidationException,
+      );
+
+      // Unix symlink entry (S_IFLNK = 0o120000 << 16)
+      const symlinkEntryDocx = buildValidDocxBuffer({
+        extraEntries: [
+          {
+            name: 'word/link.txt',
+            content: Buffer.from('/etc/passwd'),
+            externalFileAttributes: (0o120777 << 16) >>> 0,
+          },
+        ],
+      });
+      await assert.rejects(
+        () => validateDocx(symlinkEntryDocx),
+        ResumeFileValidationException,
+      );
+
+      // Invalid UTF-8 filename bytes
+      const badUtf8Name = buildValidDocxBuffer({
+        extraEntries: [
+          {
+            name: Buffer.from([0x77, 0x6f, 0x72, 0x64, 0x2f, 0xff, 0xfe]),
+            content: Buffer.from('<x/>'),
+          },
+        ],
+      });
+      await assert.rejects(
+        () => validateDocx(badUtf8Name),
+        ResumeFileValidationException,
+      );
+    });
+
+    it('should reject unsafe ZIP entry paths, duplicates, macros, entry-count limits, and actual streamed expansion-ratio bombs (R-01)', async () => {
+      for (const badPath of [
+        '../evil.xml',
+        '/etc/passwd',
+        'C:/Windows/win.ini',
+        'C:relative.xml',
+        'word\\evil.xml',
+        'word/bad\x00name.xml',
+      ]) {
+        const badPathDocx = buildValidDocxBuffer({
+          extraEntries: [{ name: badPath, content: Buffer.from('<x/>') }],
+        });
+        await assert.rejects(
+          () => validateDocx(badPathDocx),
+          ResumeFileValidationException,
+        );
+      }
+
+      // Duplicate entry
       const dupDocx = buildValidDocxBuffer({
         extraEntries: [
           { name: 'word/document.xml', content: Buffer.from('<dup/>') },
         ],
       });
-      assert.throws(() => validateDocx(dupDocx), ResumeFileValidationException);
+      await assert.rejects(() => validateDocx(dupDocx), ResumeFileValidationException);
 
-      // Macro-enabled VBA project disguised as DOCX
+      // Macro-enabled VBA project
       const macroDocx = buildValidDocxBuffer({
         extraEntries: [
           { name: 'word/vbaProject.bin', content: Buffer.from('VBA') },
         ],
       });
-      assert.throws(() => validateDocx(macroDocx), ResumeFileValidationException);
+      await assert.rejects(
+        () => validateDocx(macroDocx),
+        ResumeFileValidationException,
+      );
 
       // Exceeding entry count limit (> MAX_DOCX_ENTRY_COUNT)
       const manyEntries: ZipEntrySpec[] = [];
@@ -578,53 +799,184 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
           compress: false,
         });
       }
-      const tooManyDocx = buildValidDocxBuffer({ extraEntries: manyEntries });
-      assert.throws(
-        () => validateDocx(tooManyDocx),
+      await assert.rejects(
+        () => validateDocx(buildValidDocxBuffer({ extraEntries: manyEntries })),
         (err: unknown) =>
           err instanceof ResumeFileValidationException &&
           err.code === 'DOCX_SECURITY_LIMIT_EXCEEDED',
       );
 
-      // ZIP bomb / excessive compression expansion ratio (> 100x)
-      const compressibleBomb = Buffer.alloc(512 * 1024, 0x41); // 512 KiB of 'A' compresses to < 600 bytes (> 800x ratio)
-      const bombDocx = buildValidDocxBuffer({
-        extraEntries: [
-          { name: 'word/media/bomb.bin', content: compressibleBomb, compress: true },
-        ],
-      });
-      assert.throws(
-        () => validateDocx(bombDocx),
+      // ZIP bomb / excessive actual streamed compression expansion ratio (> 100x)
+      const compressibleBomb = Buffer.alloc(512 * 1024, 0x41);
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              extraEntries: [
+                {
+                  name: 'word/media/bomb.bin',
+                  content: compressibleBomb,
+                  compress: true,
+                },
+              ],
+            }),
+          ),
         (err: unknown) =>
           err instanceof ResumeFileValidationException &&
           err.code === 'DOCX_SECURITY_LIMIT_EXCEEDED',
       );
+    });
 
-      // Unsafe XML with DOCTYPE / ENTITY (XXE)
-      const xxeDocx = buildValidDocxBuffer({
-        documentXml:
-          '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>',
-      });
-      assert.throws(
-        () => validateDocx(xxeDocx),
-        (err: unknown) =>
-          err instanceof ResumeFileValidationException &&
-          err.code === 'UNSAFE_XML_STRUCTURE',
+    it('should reject malformed XML with marker strings, comments/CDATA spoofing, wrong/undeclared namespaces, conflicting rels/content-types, XXE, and deep nesting (R-01)', async () => {
+      // Malformed XML containing all expected marker strings
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              documentXml:
+                '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><unclosed></w:document>',
+            }),
+          ),
+        ResumeFileValidationException,
+      );
+
+      // Marker strings hidden inside XML comments/CDATA only (no real <w:body>)
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              documentXml:
+                '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><!-- <w:body/> --><![CDATA[<w:body/>]]></w:document>',
+            }),
+          ),
+        ResumeFileValidationException,
+      );
+
+      // Wrong namespace URI
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              documentXml:
+                '<?xml version="1.0"?><w:document xmlns:w="http://evil.example/fake"><w:body/></w:document>',
+            }),
+          ),
+        ResumeFileValidationException,
+      );
+
+      // Undeclared namespace prefix
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              documentXml:
+                '<?xml version="1.0"?><w:document><w:body/></w:document>',
+            }),
+          ),
+        ResumeFileValidationException,
+      );
+
+      // Namespace rebinding on <w:body> to wrong URI
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              documentXml:
+                '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body xmlns:w="http://evil.example/rebound"/></w:document>',
+            }),
+          ),
+        ResumeFileValidationException,
+      );
+
+      // [Content_Types].xml associates main document content type with WRONG part name
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              contentTypes:
+                '<?xml version="1.0" encoding="UTF-8"?>' +
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+                '<Override PartName="/word/other.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+                '</Types>',
+            }),
+          ),
+        ResumeFileValidationException,
+      );
+
+      // Conflicting multiple officeDocument relationships in _rels/.rels
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              rels:
+                '<?xml version="1.0" encoding="UTF-8"?>' +
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+                '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+                '</Relationships>',
+            }),
+          ),
+        ResumeFileValidationException,
       );
 
       // External relationship target
-      const externalRelDocx = buildValidDocxBuffer({
-        rels:
-          '<?xml version="1.0"?>' +
-          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml" TargetMode="External"/>' +
-          '</Relationships>',
-      });
-      assert.throws(
-        () => validateDocx(externalRelDocx),
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              rels:
+                '<?xml version="1.0"?>' +
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml" TargetMode="External"/>' +
+                '</Relationships>',
+            }),
+          ),
         (err: unknown) =>
           err instanceof ResumeFileValidationException &&
           err.code === 'UNSAFE_XML_STRUCTURE',
+      );
+
+      // XXE DOCTYPE / ENTITY declaration
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              documentXml:
+                '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>',
+            }),
+          ),
+        (err: unknown) =>
+          err instanceof ResumeFileValidationException &&
+          err.code === 'UNSAFE_XML_STRUCTURE',
+      );
+
+      // Conflicting XML encoding declaration (declares UTF-16 on UTF-8 bytes)
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              documentXml:
+                '<?xml version="1.0" encoding="UTF-16"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>',
+            }),
+          ),
+        ResumeFileValidationException,
+      );
+
+      // Excessive XML nesting depth (> 64)
+      const openNested = '<w:p>'.repeat(70);
+      const closeNested = '</w:p>'.repeat(70);
+      await assert.rejects(
+        () =>
+          validateDocx(
+            buildValidDocxBuffer({
+              documentXml:
+                '<?xml version="1.0" encoding="UTF-8"?>' +
+                `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${openNested}${closeNested}</w:body></w:document>`,
+            }),
+          ),
+        (err: unknown) =>
+          err instanceof ResumeFileValidationException &&
+          err.code === 'DOCX_SECURITY_LIMIT_EXCEEDED',
       );
     });
 
@@ -972,6 +1324,161 @@ describe('Stage 4B.5 — Private Local Storage, File Validation, Request Fingerp
       // Sentinel files remain completely unchanged
       assert.strictEqual(await fs.readFile(sentinelQPath, 'utf8'), 'SENTINEL_Q');
       assert.strictEqual(await fs.readFile(sentinelCPath, 'utf8'), 'SENTINEL_C');
+    });
+
+    it('should refuse compensation when source or destination is replaced with a different file identity or identity is unavailable (R-07)', async () => {
+      const root = path.join(tempTestRoot, 'r07-identity');
+      const baseAdapter = LocalPrivateFileStorageAdapter.withCustomRoot(root);
+      await baseAdapter.initializeDirectories();
+
+      // 1. Source replaced with a DIFFERENT file (different inode) before compensation -> MUST preserve destination!
+      const srcRepId = randomUUID();
+      const srcRepQKey = `quarantine/resumes/${srcRepId}.pdf`;
+      const srcRepQPath = path.join(root, ...srcRepQKey.split('/'));
+      const srcRepCPath = path.join(root, 'clean', 'resumes', `${srcRepId}.pdf`);
+      await fs.writeFile(srcRepQPath, 'ORIGINAL_SOURCE', 'utf8');
+
+      const srcRepAdapter = LocalPrivateFileStorageAdapter.withCustomRoot(
+        root,
+        randomUUID,
+        {
+          unlink: (async (target: Parameters<typeof fs.unlink>[0]) => {
+            if (path.resolve(String(target)) === path.resolve(srcRepQPath)) {
+              // Simulate source replaced by a completely different file (new inode)
+              await fs.unlink(srcRepQPath);
+              await fs.writeFile(srcRepQPath, 'DIFFERENT_REPLACEMENT', 'utf8');
+              const err = new Error('EBUSY') as NodeJS.ErrnoException;
+              err.code = 'EBUSY';
+              throw err;
+            }
+            return fs.unlink(target);
+          }) as typeof fs.unlink,
+        },
+      );
+      await assert.rejects(
+        () => srcRepAdapter.moveToClean(srcRepQKey),
+        StorageOperationException,
+      );
+      // Destination STILL holds ORIGINAL_SOURCE and was NOT deleted!
+      assert.strictEqual(await fs.readFile(srcRepCPath, 'utf8'), 'ORIGINAL_SOURCE');
+
+      // 2. Destination replaced with a DIFFERENT file (different inode) before compensation -> MUST preserve replacement destination!
+      const dstRepId = randomUUID();
+      const dstRepQKey = `quarantine/resumes/${dstRepId}.pdf`;
+      const dstRepQPath = path.join(root, ...dstRepQKey.split('/'));
+      const dstRepCPath = path.join(root, 'clean', 'resumes', `${dstRepId}.pdf`);
+      await fs.writeFile(dstRepQPath, 'ORIGINAL_SOURCE_2', 'utf8');
+
+      const dstRepAdapter = LocalPrivateFileStorageAdapter.withCustomRoot(
+        root,
+        randomUUID,
+        {
+          unlink: (async (target: Parameters<typeof fs.unlink>[0]) => {
+            if (path.resolve(String(target)) === path.resolve(dstRepQPath)) {
+              await fs.unlink(dstRepCPath);
+              await fs.writeFile(dstRepCPath, 'OTHER_OP_CLEAN_FILE', 'utf8');
+              const err = new Error('EBUSY') as NodeJS.ErrnoException;
+              err.code = 'EBUSY';
+              throw err;
+            }
+            return fs.unlink(target);
+          }) as typeof fs.unlink,
+        },
+      );
+      await assert.rejects(
+        () => dstRepAdapter.moveToClean(dstRepQKey),
+        StorageOperationException,
+      );
+      assert.strictEqual(
+        await fs.readFile(dstRepCPath, 'utf8'),
+        'OTHER_OP_CLEAN_FILE',
+      );
+
+      // 3. Unavailable file identity (ino === 0n) -> MUST fail safe and preserve destination!
+      const noInoId = randomUUID();
+      const noInoQKey = `quarantine/resumes/${noInoId}.pdf`;
+      const noInoQPath = path.join(root, ...noInoQKey.split('/'));
+      const noInoCPath = path.join(root, 'clean', 'resumes', `${noInoId}.pdf`);
+      await fs.writeFile(noInoQPath, 'NO_INO_BYTES', 'utf8');
+
+      const noInoAdapter = LocalPrivateFileStorageAdapter.withCustomRoot(
+        root,
+        randomUUID,
+        {
+          lstat: (async (
+            p: Parameters<typeof fs.lstat>[0],
+            opts?: Parameters<typeof fs.lstat>[1],
+          ) => {
+            const real = await fs.lstat(p, opts);
+            if (path.resolve(String(p)) === path.resolve(noInoQPath)) {
+              return {
+                dev: 0n,
+                ino: 0n,
+                isSymbolicLink: () => false,
+                isFile: () => true,
+                isDirectory: () => false,
+              };
+            }
+            return real;
+          }) as typeof fs.lstat,
+          unlink: (async () => {
+            const err = new Error('EBUSY') as NodeJS.ErrnoException;
+            err.code = 'EBUSY';
+            throw err;
+          }) as typeof fs.unlink,
+        },
+      );
+      await assert.rejects(
+        () => noInoAdapter.moveToClean(noInoQKey),
+        StorageOperationException,
+      );
+      assert.strictEqual(await fs.readFile(noInoCPath, 'utf8'), 'NO_INO_BYTES');
+
+      // 4. saveToQuarantine partial-write cleanup preserves a replacement file with a different identity
+      const partialId = randomUUID();
+      const partialPath = path.join(
+        root,
+        'quarantine',
+        'resumes',
+        `${partialId}.pdf`,
+      );
+      const partialAdapter = LocalPrivateFileStorageAdapter.withCustomRoot(
+        root,
+        () => partialId,
+        {
+          open: (async (
+            p: Parameters<typeof fs.open>[0],
+            flags?: Parameters<typeof fs.open>[1],
+            mode?: Parameters<typeof fs.open>[2],
+          ) => {
+            const realHandle = await fs.open(p, flags, mode);
+            const realStat = await realHandle.stat({ bigint: true });
+            return {
+              stat: async () => realStat,
+              write: async () => {
+                await realHandle.close();
+                await fs.unlink(partialPath);
+                await fs.writeFile(partialPath, 'REPLACED_BY_OTHER_OP', 'utf8');
+                throw new Error('EIO');
+              },
+              sync: async () => {},
+              close: async () => {},
+            } as unknown as fs.FileHandle;
+          }) as typeof fs.open,
+        },
+      );
+      await assert.rejects(
+        () =>
+          partialAdapter.saveToQuarantine({
+            content: Buffer.from('%PDF-1.7\nFail\n'),
+            extension: 'pdf',
+          }),
+        StorageOperationException,
+      );
+      assert.strictEqual(
+        await fs.readFile(partialPath, 'utf8'),
+        'REPLACED_BY_OTHER_OP',
+      );
     });
   });
 
