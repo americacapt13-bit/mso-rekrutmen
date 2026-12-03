@@ -280,3 +280,19 @@ Terdapat **8 SQL migrations** yang membentuk **16 model** (`schema.prisma`):
 ---
 
 *Audit proyek dan penyusunan roadmap selesai. Menunggu review serta persetujuan eksplisit Product Owner sebelum memulai Stage 3C.4-A.*
+
+---
+
+## 16. Status Addendum — Stage 4B Progress & Storage Decision (3 December 2026)
+
+*(Historical audit sections above are preserved unchanged. This addendum records subsequent Product Owner closures and approved architectural decisions.)*
+
+- **Stage 4B.3 (Domain/Ports Reconciliation & Additive Migration):** **APPROVED & CLOSED** by Product Owner.
+  - Accepted commits: `c44e122784cbf73bdc9452579b94f9e228f36dba` (implementation), `ecfa207234780df473f03d37a9ababfa1209791f` (PostgreSQL verification), `2ec48fa3274b46cdf6f7ace2f48e587398183acd` (review fixes R-01..R-04), `ae9d06af9d089c9fd658e7ba912388a2beeb215a` (controlled migration execution on `mso_recruitment.public`, 10/10 migrations applied).
+- **Stage 4B.4 (Prisma Repository Adapters):** **IMPLEMENTATION COMPLETED — WAITING FOR INDEPENDENT REVIEW**.
+  - Implemented `PrismaCandidateRepository`, `PrismaJobApplicationRepository`, `PrismaApplicationStageHistoryRepository`, `PrismaCandidateDocumentRepository`, `PrismaIdempotencyRepository`, `PrismaEmailOutboxEnqueueRepository`, deterministic advisory lock key helper, DI wiring in `PersistenceModule`, and disposable-schema PostgreSQL integration/concurrency tests.
+- **Approved Storage Decision (Product Owner):**
+  - CV upload (PDF/DOCX, max 5 MiB) remains mandatory.
+  - Approved Laravel-inspired private local filesystem storage (`<repository-root>/storage/app/private`, `quarantine/resumes`, `clean/resumes`, `storage/.gitignore`, configurable `FILE_STORAGE_ROOT`, relative storage keys in PostgreSQL).
+  - External object/bucket storage (AWS S3, MinIO, cloud buckets) is deferred.
+  - Physical filesystem storage and file validation are scheduled for Stage 4B.5; antivirus scanning, protected document download, orphan recovery, and email consumer processing remain Stage 4F.

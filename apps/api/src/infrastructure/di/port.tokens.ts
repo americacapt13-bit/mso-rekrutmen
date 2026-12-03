@@ -22,3 +22,15 @@ export const TOKEN_SERVICE_PORT = Symbol.for('ITokenService');
 export const PASSWORD_HASHER_PORT = Symbol.for('IPasswordHasher');
 
 export const JOB_VACANCY_REPOSITORY_PORT = Symbol.for('IJobVacancyRepository');
+export const CANDIDATE_REPOSITORY_PORT = Symbol.for('ICandidateRepository');
+export const CANDIDATE_DOCUMENT_SUBMISSION_REPOSITORY_PORT = Symbol.for(
+  'ICandidateDocumentSubmissionRepository',
+);
+export const JOB_APPLICATION_REPOSITORY_PORT = Symbol.for(
+  'IJobApplicationRepository',
+);
+export const APPLICATION_STAGE_HISTORY_REPOSITORY_PORT = Symbol.for(
+  'IApplicationStageHistoryRepository',
+);
+export const IDEMPOTENCY_REPOSITORY_PORT = Symbol.for('IIdempotencyRepository');
+export const EMAIL_OUTBOX_ENQUEUER_PORT = Symbol.for('IEmailOutboxEnqueuer');

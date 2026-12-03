@@ -350,3 +350,23 @@ Awal: Satu Linux VPS (misal Ubuntu 24.04 LTS), tanpa Docker/Kubernetes untuk MVP
 - **Liveness vs Readiness Probe**: Dipisahkan agar kegagalan database tidak menyebabkan Nginx/systemd mematikan server HTTP secara prematur.
 - **Re-application Invariant**: Wajib divalidasi di layer Domain/Application under advisory lock dan dikawal oleh partial unique index database.
 - **Pemisahan Audit**: Business Audit Log dan Security Event Log wajib dipisahkan menjadi dua alur persistensi yang berbeda.
+
+---
+
+## 11. Product Owner Architecture Amendment — Local Private Filesystem Storage (3 December 2026)
+
+- **Decision:** CV upload remains a **mandatory** feature of the public application workflow (PDF and DOCX, max 5 MiB). The Product Owner has approved Laravel-inspired private local filesystem storage inside the RMS monorepo. External object/bucket storage (AWS S3, MinIO, cloud buckets) is **deferred** and not required at this time.
+- **Planned Monorepo Directory Structure (initialized in Stage 4B.5):**
+  - Default storage root: `<repository-root>/storage/app/private`
+  - Quarantine resumes: `storage/app/private/quarantine/resumes/`
+  - Clean resumes: `storage/app/private/clean/resumes/`
+  - Repository exclusion: `storage/.gitignore` (uploaded files must never be committed to Git).
+- **Mandatory Controls:**
+  - Configurable `FILE_STORAGE_ROOT` resolved consistently regardless of API or worker working directory.
+  - PostgreSQL stores only relative storage keys and metadata (never machine-specific absolute paths or CV binary content).
+  - Initial uploaded documents remain `PENDING` until scanned by the Stage 4F worker; private download access requires `candidates.read_pii` + resource scope + `scanStatus === 'CLEAN'` (Stage 4F).
+  - Existing `IFileStoragePort` abstraction is preserved so future migration to external object storage does not require rewriting domain entities or application use cases.
+- **Stage Boundaries:**
+  - **Stage 4B.4:** Database metadata repository (`PrismaCandidateDocumentRepository`) only; no physical directories or filesystem I/O.
+  - **Stage 4B.5:** Private local filesystem storage adapter, directory initialization, file signature/content validation, request fingerprinting, and application number generation.
+  - **Stage 4F:** Antivirus scanning, protected document download, orphan file recovery, and email outbox consumer processing.
