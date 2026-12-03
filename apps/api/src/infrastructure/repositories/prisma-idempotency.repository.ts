@@ -14,6 +14,7 @@ import {
   ITransactionContext,
 } from '../../application/ports';
 import {
+  assertValidJsonObject,
   InfrastructureLockNotAvailableException,
   mapPrismaDatabaseError,
   PrismaService,
@@ -42,9 +43,10 @@ export class PrismaIdempotencyRepository implements IIdempotencyRepository {
 
   /**
    * Atomically claims an idempotency key inside the caller's transaction using
-   * PostgreSQL `INSERT ... ON CONFLICT DO UPDATE WHERE expires_at < NOW() RETURNING`.
-   * Applies a transaction-local 5-second lock timeout scoped to the claim operation
-   * and executes a follow-up SELECT when RETURNING produces zero rows.
+   * PostgreSQL `INSERT ... ON CONFLICT DO UPDATE WHERE expires_at < clock_timestamp() RETURNING`.
+   * Captures a single `clock_timestamp()` per claim so transactions that began before expiry
+   * still evaluate actual wall-clock time while keeping `expires_at = locked_at + retentionHours`
+   * internally consistent. Preserves and restores any pre-existing transaction-local `lock_timeout`.
    */
   public async claimAtomic(
     params: ClaimAtomicIdempotencyParams,
@@ -57,12 +59,22 @@ export class PrismaIdempotencyRepository implements IIdempotencyRepository {
         : DEFAULT_IDEMPOTENCY_RETENTION_HOURS;
 
     try {
+      const [timeoutRow] = await client.$queryRaw<
+        Array<{ currentLockTimeout: string }>
+      >(
+        Prisma.sql`SELECT current_setting('lock_timeout') AS "currentLockTimeout"`,
+      );
+      const previousLockTimeout = timeoutRow?.currentLockTimeout ?? '0';
+
       await client.$queryRaw(
         Prisma.sql`SELECT set_config('lock_timeout', ${`${IDEMPOTENCY_LOCK_TIMEOUT_MS}ms`}, true)`,
       );
 
       const claimed = await client.$queryRaw<RawIdempotencyRow[]>(
         Prisma.sql`
+          WITH claim_clock AS (
+            SELECT clock_timestamp() AS now_ts
+          )
           INSERT INTO idempotency_records (
             scope,
             idempotency_key,
@@ -74,28 +86,29 @@ export class PrismaIdempotencyRepository implements IIdempotencyRepository {
             expires_at,
             created_at,
             updated_at
-          ) VALUES (
+          )
+          SELECT
             ${params.scope},
             ${params.idempotencyKey},
             ${params.requestHash},
             'PROCESSING',
             NULL,
             NULL,
-            NOW(),
-            NOW() + make_interval(hours => ${retentionHours}::int4),
-            NOW(),
-            NOW()
-          )
+            now_ts,
+            now_ts + make_interval(hours => ${retentionHours}::int4),
+            now_ts,
+            now_ts
+          FROM claim_clock
           ON CONFLICT (scope, idempotency_key) DO UPDATE
             SET
               request_hash = EXCLUDED.request_hash,
               status = 'PROCESSING',
               response_code = NULL,
               response_body = NULL,
-              locked_at = NOW(),
-              expires_at = NOW() + make_interval(hours => ${retentionHours}::int4),
-              updated_at = NOW()
-            WHERE idempotency_records.expires_at < NOW()
+              locked_at = EXCLUDED.locked_at,
+              expires_at = EXCLUDED.expires_at,
+              updated_at = EXCLUDED.updated_at
+            WHERE idempotency_records.expires_at < clock_timestamp()
           RETURNING
             id,
             scope,
@@ -113,7 +126,7 @@ export class PrismaIdempotencyRepository implements IIdempotencyRepository {
 
       if (claimed[0]) {
         await client.$queryRaw(
-          Prisma.sql`SELECT set_config('lock_timeout', '0', true)`,
+          Prisma.sql`SELECT set_config('lock_timeout', ${previousLockTimeout}, true)`,
         );
         return {
           record: this.toRecord(claimed[0]),
@@ -132,7 +145,7 @@ export class PrismaIdempotencyRepository implements IIdempotencyRepository {
       });
 
       await client.$queryRaw(
-        Prisma.sql`SELECT set_config('lock_timeout', '0', true)`,
+        Prisma.sql`SELECT set_config('lock_timeout', ${previousLockTimeout}, true)`,
       );
 
       if (!existing) {
@@ -185,6 +198,11 @@ export class PrismaIdempotencyRepository implements IIdempotencyRepository {
     tx: ITransactionContext,
   ): Promise<void> {
     const client = resolvePrismaClient(this.prisma, tx);
+    const validatedBody = assertValidJsonObject(
+      params.responseBody,
+      'Idempotency responseBody',
+    );
+
     try {
       const result = await client.idempotencyRecord.updateMany({
         where: {
@@ -194,7 +212,7 @@ export class PrismaIdempotencyRepository implements IIdempotencyRepository {
         data: {
           status: 'COMPLETED',
           responseCode: params.responseCode,
-          responseBody: params.responseBody as Prisma.InputJsonValue,
+          responseBody: validatedBody,
           updatedAt: new Date(),
         },
       });

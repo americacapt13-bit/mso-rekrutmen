@@ -609,6 +609,56 @@ describe('Stage 4B.4 — Prisma Repository Adapters PostgreSQL Integration & Con
         ),
         false,
       );
+
+      // Full entity pagination (`findPaginated`) with recruiter scope & search
+      const paginatedEntities = await candidateRepoA.findPaginated({
+        skip: 0,
+        take: 10,
+        assignedRecruiterId: recruiterUserId,
+        search: 'Scoped Alpha',
+      });
+      assert.strictEqual(paginatedEntities.totalCount, 1);
+      assert.strictEqual(paginatedEntities.items.length, 1);
+      assert.strictEqual(paginatedEntities.items[0].id, scopedCandId);
+      assert.strictEqual(paginatedEntities.items[0].address, uniqueAddress);
+
+      // R-05: Conflict fallback error must never disclose candidate email
+      const sensitiveEmail = 'secret.pii.candidate@example.com';
+      const fakeTxClient = {
+        $queryRaw: async () => [],
+        candidateProfile: {
+          findUnique: async () => null,
+        },
+      };
+      const fakeTx = Object.assign(
+        Object.create(
+          Object.getPrototypeOf(
+            await uowA.execute(async (tx) => tx),
+          ),
+        ),
+        { transactionId: 'fake-tx-r05', client: fakeTxClient },
+      );
+      await assert.rejects(
+        () =>
+          candidateRepoA.findOrCreateByEmail(
+            CandidateProfile.createFromIdentity(
+              randomUUID(),
+              CandidateIdentity.create({
+                name: 'Secret Candidate',
+                email: sensitiveEmail,
+              }),
+            ),
+            fakeTx,
+          ),
+        (err: unknown) => {
+          const msg = String((err as Error).message);
+          assert.ok(
+            !msg.includes(sensitiveEmail),
+            `Unexpected candidate email leaked in error message: ${msg}`,
+          );
+          return true;
+        },
+      );
     });
   });
 
@@ -812,6 +862,37 @@ describe('Stage 4B.4 — Prisma Repository Adapters PostgreSQL Integration & Con
       );
       assert.strictEqual(latestTie?.id, highId);
       assert.strictEqual(latestTie?.status, 'WITHDRAWN');
+
+      // Exercise findByApplicationNumber, findByIdForUpdate, assignRecruiter, updateStatus, findPaginated
+      const byNum = await applicationRepoA.findByApplicationNumber('APP-20261203-PUB01');
+      assert.strictEqual(byNum?.id, app1Id);
+
+      const lockedForUpdate = await uowA.execute((tx) =>
+        applicationRepoA.findByIdForUpdate(app1Id, tx),
+      );
+      assert.strictEqual(lockedForUpdate?.id, app1Id);
+
+      await applicationRepoA.assignRecruiter(app1Id, otherRecruiterUserId);
+      const statusChangedAt = new Date('2026-12-03T06:30:00.000Z');
+      await applicationRepoA.updateStatus(app1Id, 'REJECTED', statusChangedAt);
+      const afterOps = await applicationRepoA.findById(app1Id);
+      assert.strictEqual(afterOps?.assignedRecruiterId, otherRecruiterUserId);
+      assert.strictEqual(
+        afterOps?.currentStageChangedAt.toISOString(),
+        statusChangedAt.toISOString(),
+      );
+      assert.strictEqual(afterOps?.candidateNameSnapshot, 'App Candidate Snapshot');
+
+      const paginatedApps = await applicationRepoA.findPaginated({
+        skip: 0,
+        take: 10,
+        vacancyId: vacancyId1,
+        status: 'REJECTED',
+        assignedRecruiterId: otherRecruiterUserId,
+        search: 'PUB01',
+      });
+      assert.strictEqual(paginatedApps.totalCount, 1);
+      assert.strictEqual(paginatedApps.items[0].id, app1Id);
     });
   });
 
@@ -1191,6 +1272,277 @@ describe('Stage 4B.4 — Prisma Repository Adapters PostgreSQL Integration & Con
       `;
       assert.strictEqual(setting.lock_timeout, '0');
     });
+
+    it('should satisfy R-01..R-04 and concurrent replay/conflict/rollback-waiter/deleteExpiredRecords contracts', async () => {
+      const scope = 'public_application_submit';
+      const hash1 = sha256Hex('r-suite-hash-1');
+      const hash2 = sha256Hex('r-suite-hash-2');
+
+      // 1. R-01: Transaction started BEFORE expires_at waits past expires_at, then reclaims via clock_timestamp()
+      //    with exact 48h retention (expires_at - locked_at = 48h)
+      const boundaryKey = `r01-boundary-${randomUUID().slice(0, 8)}`;
+      const shortExpiry = new Date(Date.now() + 250);
+      await prismaA.idempotencyRecord.create({
+        data: {
+          scope,
+          idempotencyKey: boundaryKey,
+          requestHash: hash1,
+          status: 'COMPLETED',
+          responseCode: 201,
+          responseBody: { status: 'SUBMITTED' },
+          lockedAt: new Date(Date.now() - 1000),
+          expiresAt: shortExpiry,
+        },
+      });
+
+      const r01Claim = await uowA.execute(async (tx) => {
+        // Transaction starts BEFORE shortExpiry; wait until wall-clock passes shortExpiry
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return idempotencyRepoA.claimAtomic(
+          {
+            scope,
+            idempotencyKey: boundaryKey,
+            requestHash: hash2,
+            retentionHours: 48,
+          },
+          tx,
+        );
+      });
+      assert.strictEqual(r01Claim.isNewClaim, true);
+      assert.strictEqual(r01Claim.record.requestHash, hash2);
+      assert.ok(r01Claim.record.lockedAt);
+      const retentionDiffMs =
+        r01Claim.record.expiresAt.getTime() - r01Claim.record.lockedAt.getTime();
+      assert.strictEqual(retentionDiffMs, 48 * 60 * 60 * 1000);
+
+      // 2. R-02: Stale finalization after expired-record reclamation + completion is rejected
+      const staleKey = `r02-stale-${randomUUID().slice(0, 8)}`;
+      const staleId = randomUUID();
+      await prismaA.idempotencyRecord.create({
+        data: {
+          id: staleId,
+          scope,
+          idempotencyKey: staleKey,
+          requestHash: hash1,
+          status: 'COMPLETED',
+          responseCode: 201,
+          responseBody: { status: 'SUBMITTED' },
+          lockedAt: new Date(Date.now() - 49 * 3600_000),
+          expiresAt: new Date(Date.now() - 1000),
+        },
+      });
+
+      await uowA.execute(async (tx) => {
+        const reclaimed = await idempotencyRepoA.claimAtomic(
+          { scope, idempotencyKey: staleKey, requestHash: hash2, retentionHours: 48 },
+          tx,
+        );
+        assert.strictEqual(reclaimed.isNewClaim, true);
+        assert.strictEqual(reclaimed.record.id, staleId);
+        await idempotencyRepoA.finalize(
+          {
+            id: reclaimed.record.id,
+            responseCode: 201,
+            responseBody: { status: 'SUBMITTED', reclaimed: true },
+          },
+          tx,
+        );
+      });
+
+      await assert.rejects(
+        () =>
+          uowB.execute((tx) =>
+            idempotencyRepoB.finalize(
+              {
+                id: staleId,
+                responseCode: 201,
+                responseBody: { status: 'STALE' },
+              },
+              tx,
+            ),
+          ),
+        EntityNotFoundException,
+      );
+
+      // 3. R-03: Runtime JSON object validation on finalize and outbox enqueue
+      const circular: Record<string, unknown> = {};
+      circular.self = circular;
+
+      await uowA.execute(async (tx) => {
+        for (const badBody of [
+          null,
+          'not-an-object',
+          { score: Number.NaN },
+          { big: BigInt(1) },
+          circular,
+        ]) {
+          await assert.rejects(
+            () =>
+              idempotencyRepoA.finalize(
+                { id: randomUUID(), responseCode: 201, responseBody: badBody },
+                tx,
+              ),
+            /JSON|non-null plain JSON object|non-finite|unsupported value type|circular/,
+          );
+        }
+
+        for (const badPayload of [
+          null as unknown as Record<string, unknown>,
+          { score: Number.POSITIVE_INFINITY },
+          { big: BigInt(1) },
+          circular,
+        ]) {
+          await assert.rejects(
+            () =>
+              outboxRepoA.enqueue(
+                {
+                  recipient: 'valid@example.com',
+                  subject: 'Subject',
+                  template: 'tpl',
+                  payload: badPayload,
+                },
+                tx,
+              ),
+            /JSON|non-null plain JSON object|non-finite|unsupported value type|circular/,
+          );
+        }
+      });
+
+      // 4. R-04: Pre-existing transaction-local lock_timeout is restored after claimAtomic
+      const r04Key = `r04-timeout-${randomUUID().slice(0, 8)}`;
+      const restoredTimeout = await uowA.execute(async (tx) => {
+        const txClient = (tx as unknown as { client: PrismaClient }).client;
+        await txClient.$queryRaw(
+          Prisma.sql`SELECT set_config('lock_timeout', '2500ms', true)`,
+        );
+        const claim = await idempotencyRepoA.claimAtomic(
+          { scope, idempotencyKey: r04Key, requestHash: hash1, retentionHours: 48 },
+          tx,
+        );
+        assert.strictEqual(claim.isNewClaim, true);
+        const [afterRow] = await txClient.$queryRaw<
+          Array<{ lock_timeout: string }>
+        >`SHOW lock_timeout`;
+        return afterRow.lock_timeout;
+      });
+      assert.strictEqual(restoredTimeout, '2500ms');
+
+      const [sessionTimeout] = await prismaA.$queryRaw<
+        Array<{ lock_timeout: string }>
+      >`SHOW lock_timeout`;
+      assert.strictEqual(sessionTimeout.lock_timeout, '0');
+
+      // 5. Concurrent same-key/same-hash (TX1 commits -> waiting TX2 replays COMPLETED)
+      const sameHashKey = `conc-same-${randomUUID().slice(0, 8)}`;
+      const tx1Ready = createDeferred<void>();
+      const releaseTx1 = createDeferred<void>();
+      const tx1Same = uowA.execute(async (tx) => {
+        const c = await idempotencyRepoA.claimAtomic(
+          { scope, idempotencyKey: sameHashKey, requestHash: hash1, retentionHours: 48 },
+          tx,
+        );
+        tx1Ready.resolve();
+        await releaseTx1.promise;
+        await idempotencyRepoA.finalize(
+          { id: c.record.id, responseCode: 201, responseBody: { status: 'SUBMITTED' } },
+          tx,
+        );
+      });
+      await withTimeout(tx1Ready.promise, 3000, 'same-hash tx1 ready');
+      const tx2Same = uowB.execute((tx) =>
+        idempotencyRepoB.claimAtomic(
+          { scope, idempotencyKey: sameHashKey, requestHash: hash1, retentionHours: 48 },
+          tx,
+        ),
+      );
+      assert.ok((await waitForBlockingPids(adminPrisma)).length > 0);
+      releaseTx1.resolve();
+      const [, tx2SameRes] = await Promise.all([tx1Same, tx2Same]);
+      assert.strictEqual(tx2SameRes.isNewClaim, false);
+      assert.strictEqual(tx2SameRes.record.status, 'COMPLETED');
+      assert.strictEqual(tx2SameRes.record.requestHash, hash1);
+
+      // 6. Concurrent same-key/different-hash (TX1 commits hash1 -> waiting TX2 with hash2 observes hash1)
+      const diffHashKey = `conc-diff-${randomUUID().slice(0, 8)}`;
+      const dReady = createDeferred<void>();
+      const dRelease = createDeferred<void>();
+      const tx1Diff = uowA.execute(async (tx) => {
+        const c = await idempotencyRepoA.claimAtomic(
+          { scope, idempotencyKey: diffHashKey, requestHash: hash1, retentionHours: 48 },
+          tx,
+        );
+        dReady.resolve();
+        await dRelease.promise;
+        await idempotencyRepoA.finalize(
+          { id: c.record.id, responseCode: 201, responseBody: { status: 'SUBMITTED' } },
+          tx,
+        );
+      });
+      await withTimeout(dReady.promise, 3000, 'diff-hash tx1 ready');
+      const tx2Diff = uowB.execute((tx) =>
+        idempotencyRepoB.claimAtomic(
+          { scope, idempotencyKey: diffHashKey, requestHash: hash2, retentionHours: 48 },
+          tx,
+        ),
+      );
+      assert.ok((await waitForBlockingPids(adminPrisma)).length > 0);
+      dRelease.resolve();
+      const [, tx2DiffRes] = await Promise.all([tx1Diff, tx2Diff]);
+      assert.strictEqual(tx2DiffRes.isNewClaim, false);
+      assert.strictEqual(tx2DiffRes.record.requestHash, hash1);
+      assert.notStrictEqual(tx2DiffRes.record.requestHash, hash2);
+
+      // 7. Claim owner rollback followed by waiting claimant (TX2 acquires clean new claim)
+      const rbWaitKey = `conc-rb-${randomUUID().slice(0, 8)}`;
+      const rbReady = createDeferred<void>();
+      const rbRelease = createDeferred<void>();
+      const tx1Rb = uowA
+        .execute(async (tx) => {
+          await idempotencyRepoA.claimAtomic(
+            { scope, idempotencyKey: rbWaitKey, requestHash: hash1, retentionHours: 48 },
+            tx,
+          );
+          rbReady.resolve();
+          await rbRelease.promise;
+          throw new Error('Owner rollback');
+        })
+        .catch(() => 'rolled_back');
+      await withTimeout(rbReady.promise, 3000, 'rollback-waiter tx1 ready');
+      const tx2Rb = uowB.execute((tx) =>
+        idempotencyRepoB.claimAtomic(
+          { scope, idempotencyKey: rbWaitKey, requestHash: hash2, retentionHours: 48 },
+          tx,
+        ),
+      );
+      assert.ok((await waitForBlockingPids(adminPrisma)).length > 0);
+      rbRelease.resolve();
+      const [rbOutcome, tx2RbRes] = await Promise.all([tx1Rb, tx2Rb]);
+      assert.strictEqual(rbOutcome, 'rolled_back');
+      assert.strictEqual(tx2RbRes.isNewClaim, true);
+      assert.strictEqual(tx2RbRes.record.requestHash, hash2);
+
+      // 8. deleteExpiredRecords removes expired rows and preserves active rows
+      const oldExpiredKey = `del-exp-${randomUUID().slice(0, 8)}`;
+      await prismaA.idempotencyRecord.create({
+        data: {
+          scope,
+          idempotencyKey: oldExpiredKey,
+          requestHash: hash1,
+          status: 'COMPLETED',
+          responseCode: 201,
+          responseBody: { status: 'SUBMITTED' },
+          lockedAt: new Date(Date.now() - 72 * 3600_000),
+          expiresAt: new Date(Date.now() - 24 * 3600_000),
+        },
+      });
+      const deletedCount = await idempotencyRepoA.deleteExpiredRecords(new Date());
+      assert.ok(deletedCount >= 1);
+      assert.strictEqual(
+        await idempotencyRepoA.findByScopeAndKey(scope, oldExpiredKey),
+        null,
+      );
+      assert.ok(await idempotencyRepoA.findByScopeAndKey(scope, sameHashKey));
+    });
   });
 
   describe('5. Cross-Repository Transaction Rollback, Advisory Locks & Vacancy FOR SHARE Concurrency', () => {
@@ -1359,6 +1711,30 @@ describe('Stage 4B.4 — Prisma Repository Adapters PostgreSQL Integration & Con
       releaseAdv.resolve();
       await Promise.all([advTx1, advTx2]);
       assert.strictEqual(tx2AcquiredAfterRelease, true);
+
+      // 1b. Advisory lock release on rollback
+      const rbAdvHeld = createDeferred<void>();
+      const rbAdvRelease = createDeferred<void>();
+      let rbTx1Ended = false;
+      let rbTx2AfterRollback = false;
+      const rbAdvTx1 = uowA
+        .execute(async (tx) => {
+          await uowA.acquireAdvisoryLock(keys1.key1, keys1.key2, tx);
+          rbAdvHeld.resolve();
+          await rbAdvRelease.promise;
+          throw new Error('Advisory lock rollback');
+        })
+        .catch(() => 'rolled_back');
+      await withTimeout(rbAdvHeld.promise, 3000, 'rollback advisory lock held');
+      const rbAdvTx2 = uowB.execute(async (tx) => {
+        await uowB.acquireAdvisoryLock(keys1.key1, keys1.key2, tx);
+        rbTx2AfterRollback = rbTx1Ended;
+      });
+      assert.ok((await waitForBlockingPids(adminPrisma)).length > 0);
+      rbTx1Ended = true;
+      rbAdvRelease.resolve();
+      await Promise.all([rbAdvTx1, rbAdvTx2]);
+      assert.strictEqual(rbTx2AfterRollback, true);
 
       // 2. Order A: FOR SHARE held first -> FOR UPDATE blocks until FOR SHARE commits
       const shareHeld = createDeferred<void>();

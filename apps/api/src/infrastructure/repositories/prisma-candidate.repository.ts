@@ -186,7 +186,7 @@ export class PrismaCandidateRepository implements ICandidateRepository {
       });
       if (!existing) {
         throw new Error(
-          `Candidate profile conflict detected for normalized email "${canonicalEmail}" but existing row could not be loaded.`,
+          'Candidate profile conflict detected during atomic find-or-create, but the existing record could not be loaded within the active transaction.',
         );
       }
       return this.toDomain(existing);

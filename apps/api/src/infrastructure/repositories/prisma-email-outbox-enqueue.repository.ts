@@ -1,11 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
 import {
   EnqueueEmailOutboxInput,
   IEmailOutboxEnqueuer,
   ITransactionContext,
 } from '../../application/ports';
 import {
+  assertValidJsonObject,
   mapPrismaDatabaseError,
   PrismaService,
   resolvePrismaClient,
@@ -26,6 +26,10 @@ export class PrismaEmailOutboxEnqueueRepository
     tx: ITransactionContext,
   ): Promise<void> {
     const client = resolvePrismaClient(this.prisma, tx);
+    const validatedPayload = assertValidJsonObject(
+      email.payload,
+      'Email outbox payload',
+    );
 
     try {
       await client.emailOutbox.create({
@@ -33,7 +37,7 @@ export class PrismaEmailOutboxEnqueueRepository
           recipient: email.recipient.trim().toLowerCase(),
           subject: email.subject.trim(),
           template: email.template.trim(),
-          payload: email.payload as Prisma.InputJsonValue,
+          payload: validatedPayload,
         },
       });
     } catch (error) {
