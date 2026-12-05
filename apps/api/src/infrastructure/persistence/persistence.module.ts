@@ -1,6 +1,7 @@
 import { Global, Module } from '@nestjs/common';
 import { PrismaUnitOfWork } from '../database';
 import {
+  ACTIVE_PRIVACY_POLICY_PROVIDER_PORT,
   APPLICATION_NUMBER_GENERATOR_PORT,
   APPLICATION_STAGE_HISTORY_REPOSITORY_PORT,
   BUSINESS_AUDIT_LOG_REPOSITORY_PORT,
@@ -18,6 +19,7 @@ import {
   PASSWORD_HASHER_PORT,
   PERMISSION_REPOSITORY_PORT,
   PRIVACY_POLICY_PROVIDER_PORT,
+  PRIVACY_POLICY_REPOSITORY_PORT,
   PUBLIC_APPLICATION_LOCK_KEY_DERIVER_PORT,
   REQUEST_FINGERPRINT_SERVICE_PORT,
   RESUME_FILE_VALIDATOR_PORT,
@@ -41,6 +43,7 @@ import {
   PrismaJobVacancyRepository,
   PrismaMenuRepository,
   PrismaPermissionRepository,
+  PrismaPrivacyPolicyRepository,
   PrismaRoleRepository,
   PrismaSecurityEventLogRepository,
   PrismaUserCredentialRepository,
@@ -53,6 +56,7 @@ import {
   CryptoIdGenerator,
   EnvPrivacyPolicyProvider,
   LocalPrivateFileStorageAdapter,
+  PrismaActivePrivacyPolicyProvider,
   PublicApplicationLockKeyDeriver,
   ResumeFileValidator,
   Rfc8785RequestFingerprintService,
@@ -128,6 +132,16 @@ import {
       provide: PRIVACY_POLICY_PROVIDER_PORT,
       useExisting: EnvPrivacyPolicyProvider,
     },
+    PrismaPrivacyPolicyRepository,
+    {
+      provide: PRIVACY_POLICY_REPOSITORY_PORT,
+      useExisting: PrismaPrivacyPolicyRepository,
+    },
+    PrismaActivePrivacyPolicyProvider,
+    {
+      provide: ACTIVE_PRIVACY_POLICY_PROVIDER_PORT,
+      useExisting: PrismaActivePrivacyPolicyProvider,
+    },
     PublicApplicationLockKeyDeriver,
     {
       provide: PUBLIC_APPLICATION_LOCK_KEY_DERIVER_PORT,
@@ -171,6 +185,8 @@ import {
     APPLICATION_NUMBER_GENERATOR_PORT,
     RESUME_FILE_VALIDATOR_PORT,
     PRIVACY_POLICY_PROVIDER_PORT,
+    PRIVACY_POLICY_REPOSITORY_PORT,
+    ACTIVE_PRIVACY_POLICY_PROVIDER_PORT,
     PUBLIC_APPLICATION_LOCK_KEY_DERIVER_PORT,
     PrismaUserRepository,
     PrismaUserCredentialRepository,
@@ -186,6 +202,7 @@ import {
     PrismaApplicationStageHistoryRepository,
     PrismaIdempotencyRepository,
     PrismaEmailOutboxEnqueueRepository,
+    PrismaPrivacyPolicyRepository,
     PrismaBusinessAuditLogRepository,
     PrismaSecurityEventLogRepository,
     CryptoIdGenerator,
@@ -195,6 +212,7 @@ import {
     LocalPrivateFileStorageAdapter,
     ResumeFileValidator,
     EnvPrivacyPolicyProvider,
+    PrismaActivePrivacyPolicyProvider,
     PublicApplicationLockKeyDeriver,
     Rfc8785RequestFingerprintService,
     CryptoApplicationNumberGenerator,

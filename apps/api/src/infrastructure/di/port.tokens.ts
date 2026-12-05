@@ -45,6 +45,12 @@ export const RESUME_FILE_VALIDATOR_PORT = Symbol.for('IResumeFileValidator');
 export const PRIVACY_POLICY_PROVIDER_PORT = Symbol.for(
   'IPrivacyPolicyProvider',
 );
+export const PRIVACY_POLICY_REPOSITORY_PORT = Symbol.for(
+  'IPrivacyPolicyRepository',
+);
+export const ACTIVE_PRIVACY_POLICY_PROVIDER_PORT = Symbol.for(
+  'IActivePrivacyPolicyProvider',
+);
 export const PUBLIC_APPLICATION_LOCK_KEY_DERIVER_PORT = Symbol.for(
   'IPublicApplicationLockKeyDeriver',
 );

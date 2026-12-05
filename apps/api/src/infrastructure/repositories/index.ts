@@ -14,3 +14,5 @@ export * from './prisma-job-application.repository';
 export * from './prisma-application-stage-history.repository';
 export * from './prisma-idempotency.repository';
 export * from './prisma-email-outbox-enqueue.repository';
+export * from './privacy-policy.mapper';
+export * from './prisma-privacy-policy.repository';

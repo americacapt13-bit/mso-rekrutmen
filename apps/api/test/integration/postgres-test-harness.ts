@@ -461,7 +461,7 @@ export class FixtureTracker {
 }
 
 const DISPOSABLE_SCHEMA_NAME_REGEX =
-  /^(stage4a5_it|stage4a8_e2e|stage4b4_it|stage4b6_it|stage4b6a3_it)_[0-9a-f]{8}$/;
+  /^(stage4a5_it|stage4a8_e2e|stage4b4_it|stage4b6_it|stage4b6a3_it|stage4b6a4_it)_[0-9a-f]{8}$/;
 const PERMITTED_LOCAL_DB_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
 const PERMITTED_LOCAL_DB_ADDRS = new Set([
   '127.0.0.1/32',
@@ -513,7 +513,8 @@ export async function createDisposablePostgresSchema(
     | 'stage4a8_e2e'
     | 'stage4b4_it'
     | 'stage4b6_it'
-    | 'stage4b6a3_it',
+    | 'stage4b6a3_it'
+    | 'stage4b6a4_it',
   schemaNameOverride?: string,
 ): Promise<DisposablePostgresSchema> {
   const schemaName =

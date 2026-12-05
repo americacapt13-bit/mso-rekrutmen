@@ -2,6 +2,10 @@ import { Prisma } from '@prisma/client';
 import { ApplicationException } from '../../application/ports';
 import { DomainException } from '../../common/domain';
 import {
+  InvalidPrivacyPolicyTransitionException,
+  PublishedPolicyImmutableException,
+} from '../../modules/privacy-policy/domain';
+import {
   InfrastructureLockNotAvailableException,
   InfrastructureTransientDatabaseException,
 } from './database.exceptions';
@@ -70,6 +74,32 @@ export function mapPrismaDatabaseError(error: unknown): unknown {
       error,
       'P2034',
     );
+  }
+
+  if (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === 'P2028'
+  ) {
+    return new InfrastructureTransientDatabaseException(
+      'Prisma interactive transaction expired or timed out (P2028).',
+      null,
+      error,
+      'P2028',
+    );
+  }
+
+  // Commit-time deferred constraint trigger errors surface as PrismaClientUnknownRequestError
+  if (error instanceof Prisma.PrismaClientUnknownRequestError) {
+    if (error.message.includes('LIFECYCLE VIOLATION')) {
+      return new InvalidPrivacyPolicyTransitionException(
+        'Privacy policy lifecycle invariant violated at transaction commit.',
+      );
+    }
+    if (error.message.includes('IMMUTABILITY VIOLATION')) {
+      return new PublishedPolicyImmutableException(
+        'Published or archived privacy policy cannot be modified or deleted.',
+      );
+    }
   }
 
   return error;

@@ -2,6 +2,11 @@ import { Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { ITransactionContext, IUnitOfWork } from '../../application/ports';
+import {
+  acquireTransactionAdvisoryLock64Exclusive,
+  acquireTransactionAdvisoryLock64Shared,
+  PRIVACY_POLICY_LOCK_TIMEOUT_MS,
+} from './advisory-lock.helper';
 import { mapPrismaDatabaseError } from './database-error.mapper';
 import { InvalidTransactionContextException } from './database.exceptions';
 import { PrismaTransactionContext } from './prisma-transaction-context';
@@ -70,5 +75,21 @@ export class PrismaUnitOfWork implements IUnitOfWork {
     } catch (error) {
       throw mapPrismaDatabaseError(error);
     }
+  }
+
+  public async acquireAdvisoryLock64Shared(
+    key: bigint,
+    tx: ITransactionContext,
+    lockTimeoutMs: number = PRIVACY_POLICY_LOCK_TIMEOUT_MS,
+  ): Promise<void> {
+    await acquireTransactionAdvisoryLock64Shared(key, tx, lockTimeoutMs);
+  }
+
+  public async acquireAdvisoryLock64Exclusive(
+    key: bigint,
+    tx: ITransactionContext,
+    lockTimeoutMs: number = PRIVACY_POLICY_LOCK_TIMEOUT_MS,
+  ): Promise<void> {
+    await acquireTransactionAdvisoryLock64Exclusive(key, tx, lockTimeoutMs);
   }
 }
