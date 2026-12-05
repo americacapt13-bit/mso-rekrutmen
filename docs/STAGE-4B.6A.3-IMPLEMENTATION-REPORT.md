@@ -1,5 +1,14 @@
 # RMS — Stage 4B.6A.3 Implementation Report (Domain, Ports & Phase A Database Migration)
 
+> [!IMPORTANT]
+> **Superseding Review-Fix Correction Notice (5 December 2026 — Independent Review Findings R01–R06):**
+> This historical implementation report (`bb0be83b390eead5d739cdcfea3a45ad3f2393f5`) is preserved intact below. The following items are formally corrected and superseded by [`docs/STAGE-4B.6A.3-REVIEW-FIX-REPORT.md`](./STAGE-4B.6A.3-REVIEW-FIX-REPORT.md):
+> 1. **R01 (Migration Atomicity & Checksum):** Phase A migration `20261205195800_add_privacy_policy_management_phase_a/migration.sql` is now wrapped in explicit `BEGIN; ... COMMIT;` and verified for partial-DDL rollback + clean retry. The previous SHA-256 (`1277b0b9a3a9e9c25f7c2d737a8689d200c46b76de55cbf878979117756860d0`) is superseded by **`4707402e67e86427153a6e9ae8a04d22a4fda99cd4e85926857ebb5b29e36cf1`**.
+> 2. **R02 (Trigger `search_path` Safety):** All 4 new trigger functions now enforce `SET search_path = pg_catalog`, and relation lookups use `pg_catalog.format(..., TG_TABLE_SCHEMA, 'privacy_policies')` with `USING` parameter binding, verified against shadow-schema and `pg_temp` spoofing attacks.
+> 3. **R03 (Content Digest Trust Boundary):** Clarified that pure domain checks enforce structural SHA-256 format and paired content/digest updates only — NOT cryptographic correspondence (deferred to `IPrivacyPolicyContentValidator` in Stage 4B.6A.5).
+> 4. **R04 (Lifecycle & Whitespace Parity):** Enforced initial draft `updated_by_id IS NULL` & `updated_at = created_at`, publish/archive `updated_at` parity, and ASCII/Unicode whitespace-only rejection in `migration.sql`.
+> 5. **R05 & R06 (Traceability, File Count, Trigger Count & Test Totals):** Section 42 previously wrote `Created (11 files)` while listing `13` created files (accurate count: `13` created + `12` modified = `25` files in baseline `bb0be83b...`). Section 43 previously wrote "all 5 triggers" without distinguishing the **4 newly introduced Phase A triggers** from **1 pre-existing historical trigger** (`trg_protect_stage_histories_immutability`). Full individual acceptance traceability and updated `398/398` unique test totals are recorded in `STAGE-4B.6A.3-REVIEW-FIX-REPORT.md`.
+
 **Date:** 5 December 2026
 **Project:** Recruitment Management System (RMS)
 **Repository:** `americacapt13-bit/mso-rekrutmen`

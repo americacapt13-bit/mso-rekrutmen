@@ -1,7 +1,9 @@
 -- =============================================================================
 -- Stage 4B.6A.3 — Privacy Policy Management (Phase A Additive Migration)
+-- Review Fix Revision (R01: Explicit Transaction, R02: search_path Safety,
+--                      R04: Domain/DB Lifecycle & Whitespace Consistency)
 -- =============================================================================
--- Additive, non-destructive migration introducing:
+-- Additive, non-destructive, explicitly transactional migration introducing:
 --   1. `privacy_policies` table with lifecycle constraints & single-active index
 --   2. `trg_protect_privacy_policy_lifecycle` (BEFORE INSERT OR UPDATE OR DELETE)
 --   3. `trg_enforce_replacement_on_policy_archive` (DEFERRABLE INITIALLY DEFERRED)
@@ -13,6 +15,8 @@
 -- Does NOT seed any Privacy Policy records or permissions (`PO-4B.6-07`).
 -- Does NOT include Phase B post-cutover enforcement (deferred to Stage 4B.6A.5).
 -- =============================================================================
+
+BEGIN;
 
 -- 1. Preflight verification against current_schema() (safe for disposable schemas)
 DO $$
@@ -34,9 +38,9 @@ BEGIN
 
   SELECT EXISTS (
     SELECT 1
-    FROM pg_trigger t
-    JOIN pg_class c ON c.oid = t.tgrelid
-    JOIN pg_namespace n ON n.oid = c.relnamespace
+    FROM pg_catalog.pg_trigger t
+    JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = current_schema()
       AND c.relname = 'application_stage_histories'
       AND t.tgname = 'trg_protect_stage_histories_immutability'
@@ -96,10 +100,18 @@ CREATE TABLE "privacy_policies" (
       AND length("version") <= 19
       AND "version" <> '0.0'
     ),
+  -- Reject empty or whitespace-only title (ASCII spaces/tabs/CR/LF + Unicode whitespace)
   CONSTRAINT "chk_privacy_policies_title_non_empty"
-    CHECK (length(trim("title")) > 0 AND length("title") <= 255),
+    CHECK (
+      NOT ("title" ~ E'^[\\s\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]*$')
+      AND length("title") <= 255
+    ),
+  -- Reject empty or whitespace-only content while preserving valid multiline Markdown (<= 256 KiB UTF-8)
   CONSTRAINT "chk_privacy_policies_content_non_empty"
-    CHECK (length(trim("content")) > 0 AND octet_length("content") <= 262144),
+    CHECK (
+      NOT ("content" ~ E'^[\\s\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]*$')
+      AND octet_length("content") <= 262144
+    ),
   CONSTRAINT "chk_privacy_policies_content_format"
     CHECK ("content_format" IN ('MARKDOWN')),
   CONSTRAINT "chk_privacy_policies_sha256_hex"
@@ -124,9 +136,12 @@ CREATE UNIQUE INDEX "uq_privacy_policies_single_active"
 CREATE INDEX "privacy_policies_status_order_idx"
   ON "privacy_policies" ("status", "published_at" DESC, "created_at" DESC, "id" DESC);
 
--- 4. Lifecycle protection trigger (`TD-03`)
+-- 4. Lifecycle protection trigger (`TD-03`, `R02`, `R04`)
 CREATE OR REPLACE FUNCTION protect_privacy_policy_lifecycle()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF NEW.status <> 'DRAFT' THEN
@@ -134,6 +149,12 @@ BEGIN
     END IF;
     IF NEW.revision <> 1 THEN
       RAISE EXCEPTION 'LIFECYCLE VIOLATION: new privacy_policies draft must start at revision 1 (got: %)', NEW.revision;
+    END IF;
+    IF NEW.updated_by_id IS NOT NULL THEN
+      RAISE EXCEPTION 'LIFECYCLE VIOLATION: new privacy_policies draft must have NULL updated_by_id';
+    END IF;
+    IF NEW.updated_at IS DISTINCT FROM NEW.created_at THEN
+      RAISE EXCEPTION 'LIFECYCLE VIOLATION: new privacy_policies draft must initialize updated_at equal to created_at';
     END IF;
     RETURN NEW;
   END IF;
@@ -175,6 +196,9 @@ BEGIN
         THEN
           RAISE EXCEPTION 'LIFECYCLE VIOLATION: DRAFT -> ACTIVE activation (%) must not mutate reviewed draft fields', OLD.id;
         END IF;
+        IF NEW.updated_at IS DISTINCT FROM NEW.published_at THEN
+          RAISE EXCEPTION 'LIFECYCLE VIOLATION: DRAFT -> ACTIVE activation (%) must set updated_at equal to published_at', OLD.id;
+        END IF;
         RETURN NEW;
       ELSE
         RAISE EXCEPTION 'LIFECYCLE VIOLATION: DRAFT -> % transition (%) is prohibited', NEW.status, OLD.id;
@@ -200,28 +224,43 @@ BEGIN
       THEN
         RAISE EXCEPTION 'IMMUTABILITY VIOLATION: active privacy_policies row (%) only permits archival transition', OLD.id;
       END IF;
+      IF NEW.updated_at IS DISTINCT FROM NEW.archived_at THEN
+        RAISE EXCEPTION 'LIFECYCLE VIOLATION: ACTIVE -> ARCHIVED transition (%) must set updated_at equal to archived_at', OLD.id;
+      END IF;
       RETURN NEW;
     END IF;
   END IF;
 
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
 CREATE TRIGGER trg_protect_privacy_policy_lifecycle
 BEFORE INSERT OR UPDATE OR DELETE ON "privacy_policies"
 FOR EACH ROW EXECUTE FUNCTION protect_privacy_policy_lifecycle();
 
--- 5. Deferred replacement-only archival constraint trigger (`TD-03`, `OD-06`)
+-- 5. Deferred replacement-only archival constraint trigger (`TD-03`, `OD-06`, `R02`)
+-- Resolves target relation strictly in TG_TABLE_SCHEMA with locked search_path = pg_catalog
 CREATE OR REPLACE FUNCTION enforce_replacement_on_policy_archive()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
+DECLARE
+  v_has_active BOOLEAN;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM "privacy_policies" WHERE "status" = 'ACTIVE') THEN
+  EXECUTE pg_catalog.format(
+    'SELECT EXISTS (SELECT 1 FROM %I.%I WHERE "status" = ''ACTIVE'')',
+    TG_TABLE_SCHEMA,
+    'privacy_policies'
+  ) INTO v_has_active;
+
+  IF NOT v_has_active THEN
     RAISE EXCEPTION 'LIFECYCLE VIOLATION: cannot commit archival of active privacy_policy (%) without an active replacement', OLD.id;
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
 CREATE CONSTRAINT TRIGGER trg_enforce_replacement_on_policy_archive
 AFTER UPDATE OF "status" ON "privacy_policies"
@@ -244,9 +283,12 @@ ALTER TABLE "job_applications"
 CREATE INDEX "job_applications_privacy_policy_id_consent_idx"
   ON "job_applications" ("privacy_policy_id", "privacy_consent_at" DESC, "id" DESC);
 
--- 7. Consent evidence immutability trigger on `job_applications` (`AR-06`)
+-- 7. Consent evidence immutability trigger on `job_applications` (`AR-06`, `R02`)
 CREATE OR REPLACE FUNCTION protect_job_application_consent_immutability()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
 BEGIN
   IF NEW.privacy_policy_id      IS DISTINCT FROM OLD.privacy_policy_id
      OR NEW.privacy_policy_version IS DISTINCT FROM OLD.privacy_policy_version
@@ -256,22 +298,28 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
 CREATE TRIGGER trg_protect_job_application_consent_immutability
 BEFORE UPDATE ON "job_applications"
 FOR EACH ROW EXECUTE FUNCTION protect_job_application_consent_immutability();
 
--- 8. Phase A published-policy reference validation trigger (`TD-01` Phase A)
+-- 8. Phase A published-policy reference validation trigger (`TD-01` Phase A, `R02`)
+-- Resolves target relation strictly in TG_TABLE_SCHEMA with locked search_path = pg_catalog
 CREATE OR REPLACE FUNCTION enforce_application_policy_published()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
 DECLARE
   v_status VARCHAR(20);
 BEGIN
   IF NEW.privacy_policy_id IS NOT NULL THEN
-    SELECT "status" INTO v_status
-    FROM "privacy_policies"
-    WHERE "id" = NEW.privacy_policy_id;
+    EXECUTE pg_catalog.format(
+      'SELECT "status" FROM %I.%I WHERE "id" = $1',
+      TG_TABLE_SCHEMA,
+      'privacy_policies'
+    ) INTO v_status USING NEW.privacy_policy_id;
 
     IF v_status IS NULL OR v_status = 'DRAFT' THEN
       RAISE EXCEPTION 'CONSENT INTEGRITY VIOLATION: job_applications cannot reference missing or DRAFT privacy_policy (%)', NEW.privacy_policy_id;
@@ -279,8 +327,10 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
 CREATE TRIGGER trg_enforce_application_policy_published
 BEFORE INSERT ON "job_applications"
 FOR EACH ROW EXECUTE FUNCTION enforce_application_policy_published();
+
+COMMIT;

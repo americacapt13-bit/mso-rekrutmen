@@ -205,9 +205,14 @@ export interface RehydratePrivacyPolicyProps {
 /**
  * PrivacyPolicy Domain Aggregate (`DRAFT -> ACTIVE -> ARCHIVED`).
  *
- * Architectural boundary notes:
- * - Structural content validation (non-blank, <= 256 KiB UTF-8, lowercase 64-hex SHA-256)
- *   is enforced here; full Restricted Markdown AST sanitization belongs to Stage 4B.6A.5.
+ * Architectural & Security Trust Boundary Notes (`R03`, `R04`):
+ * - Structural content invariants (non-blank, <= 256 KiB UTF-8, lowercase 64-hex SHA-256 format,
+ *   paired content + digest updates) are enforced here.
+ * - The pure Domain layer does NOT independently compute or cryptographically verify that
+ *   `contentSha256` matches the SHA-256 of `content` bytes (keeping Domain free of Node `crypto`
+ *   and Markdown parser dependencies). Trusted digest computation on draft create/update and
+ *   cryptographic digest verification on publication belong to `IPrivacyPolicyContentValidator`
+ *   in Stage 4B.6A.5; arbitrary caller-supplied digests must NEVER be trusted.
  * - Single-active-policy enforcement, advisory locking, optimistic revision comparison,
  *   and transactional audit logging belong to future persistence/application layers.
  */
@@ -422,7 +427,8 @@ export class PrivacyPolicy {
   /**
    * Mutates editable draft fields atomically (all validations succeed before any mutation).
    * When `content` is supplied, `contentSha256` MUST also be supplied (and vice versa)
-   * to prevent inconsistent content/digest state.
+   * to preserve paired-field consistency. Cryptographic verification that `contentSha256`
+   * matches `content` bytes is enforced by `IPrivacyPolicyContentValidator` (Stage 4B.6A.5).
    */
   public updateDraft(params: UpdatePrivacyPolicyDraftParams): void {
     if (this._status !== PrivacyPolicyStatus.DRAFT) {

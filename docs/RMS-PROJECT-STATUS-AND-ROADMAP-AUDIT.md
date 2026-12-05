@@ -295,7 +295,7 @@ Terdapat **8 SQL migrations** yang membentuk **16 model** (`schema.prisma`):
 - **Stage 4B.6A (Privacy Policy Management — `PO-4B.6-05`, `PO-4B.6-06`, `PO-4B.6-07`, `PO-4B.6A-01..12`, `OD-01..06`):** **IN PROGRESS** (`2 of 7` substages approved & closed = **~28.6%**):
   - **Stage 4B.6A.1 (Audit & Requirement Analysis):** **APPROVED & CLOSED** (`76a413e749cd08a9d651cf762116eecd5ee95ea1`).
   - **Stage 4B.6A.2 (Technical Design):** **APPROVED & CLOSED WITH MANDATORY IMPLEMENTATION CONDITIONS** (`eeea2b30dddbf7f188e32b5a4c430e18beb859bc`; carried-forward conditions: `TD-07`, `TD-08`, `TD-09`).
-  - **Stage 4B.6A.3 (Domain, Ports & Phase A Database Migration):** **IMPLEMENTATION COMPLETED — WAITING FOR INDEPENDENT REVIEW & DATABASE MIGRATION EXECUTION APPROVAL** (`docs/STAGE-4B.6A.3-IMPLEMENTATION-REPORT.md`; `395/395` unique API tests green; Phase A migration verified in disposable PostgreSQL schemas; primary dev DB `mso_recruitment.public` untouched at `10` applied migrations).
+  - **Stage 4B.6A.3 (Domain, Ports & Phase A Database Migration):** **IMPLEMENTATION REVIEW FIX COMPLETED — WAITING FOR INDEPENDENT REVIEW & DATABASE MIGRATION EXECUTION APPROVAL** (`docs/STAGE-4B.6A.3-REVIEW-FIX-REPORT.md`; `R01`..`R06` resolved; `398/398` unique API tests green; final Phase A migration SHA-256 `4707402e...6cf1` verified in disposable PostgreSQL schemas; primary dev DB `mso_recruitment.public` untouched at `10` applied migrations).
   - Pending substages: `4B.6A.4` (Persistence Adapters) → `4B.6A.5` (Use Cases & Provider Cutover) → `4B.6A.6` (HTTP API, RBAC & Audit) → `4B.6A.7` (PostgreSQL Integration & HTTP E2E).
   - **Updated Stage 4B Official Roadmap (5 December 2026 — PO-4B.6-06):**
 

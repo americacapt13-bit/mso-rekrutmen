@@ -4,6 +4,7 @@ import assert from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { PrismaClient, UserStatus } from '@prisma/client';
 import { PrismaService } from '../../src/infrastructure/database';
@@ -238,6 +239,7 @@ describe('Stage 4B.6A.3 — Privacy Policy Phase A Migration, Integrity & Concur
         contentSha256: VALID_SHA,
         createdById: userId,
         createdAt: now,
+        updatedAt: now,
       },
     });
     const updated1 = await prismaA.privacyPolicy.update({
@@ -297,6 +299,7 @@ describe('Stage 4B.6A.3 — Privacy Policy Phase A Migration, Integrity & Concur
         status: 'ACTIVE',
         publishedById: userId,
         publishedAt: pub1At,
+        updatedAt: pub1At,
       },
     });
 
@@ -320,7 +323,7 @@ describe('Stage 4B.6A.3 — Privacy Policy Phase A Migration, Integrity & Concur
         prismaA.$transaction(async (tx) => {
           await tx.privacyPolicy.update({
             where: { id: draft1.id },
-            data: { status: 'ARCHIVED', archivedAt: pub2At },
+            data: { status: 'ARCHIVED', archivedAt: pub2At, updatedAt: pub2At },
           });
         }),
       /LIFECYCLE VIOLATION/,
@@ -339,6 +342,8 @@ describe('Stage 4B.6A.3 — Privacy Policy Phase A Migration, Integrity & Concur
         content: 'Temp',
         contentSha256: ALT_SHA,
         createdById: userId,
+        createdAt: now,
+        updatedAt: now,
       },
     });
     await prismaA.privacyPolicy.delete({ where: { id: tempDraft.id } });
@@ -349,6 +354,8 @@ describe('Stage 4B.6A.3 — Privacy Policy Phase A Migration, Integrity & Concur
         content: '## v1.1\n\nUpdated body',
         contentSha256: ALT_SHA,
         createdById: userId,
+        createdAt: now,
+        updatedAt: now,
       },
     });
     assert.notStrictEqual(draft2.id, tempDraft.id);
@@ -358,7 +365,12 @@ describe('Stage 4B.6A.3 — Privacy Policy Phase A Migration, Integrity & Concur
       () =>
         prismaA.privacyPolicy.update({
           where: { id: draft2.id },
-          data: { status: 'ACTIVE', publishedById: userId, publishedAt: pub2At },
+          data: {
+            status: 'ACTIVE',
+            publishedById: userId,
+            publishedAt: pub2At,
+            updatedAt: pub2At,
+          },
         }),
       /uq_privacy_policies_single_active|Unique constraint failed on the fields: \(`\(1\)`\)/,
     );
@@ -367,11 +379,16 @@ describe('Stage 4B.6A.3 — Privacy Policy Phase A Migration, Integrity & Concur
     await prismaA.$transaction(async (tx) => {
       await tx.privacyPolicy.update({
         where: { id: draft1.id },
-        data: { status: 'ARCHIVED', archivedAt: pub2At },
+        data: { status: 'ARCHIVED', archivedAt: pub2At, updatedAt: pub2At },
       });
       await tx.privacyPolicy.update({
         where: { id: draft2.id },
-        data: { status: 'ACTIVE', publishedById: userId, publishedAt: pub2At },
+        data: {
+          status: 'ACTIVE',
+          publishedById: userId,
+          publishedAt: pub2At,
+          updatedAt: pub2At,
+        },
       });
     });
 
@@ -419,6 +436,8 @@ describe('Stage 4B.6A.3 — Privacy Policy Phase A Migration, Integrity & Concur
         content: 'Draft body',
         contentSha256: VALID_SHA,
         createdById: userId,
+        createdAt: new Date('2026-12-05T12:30:00.000Z'),
+        updatedAt: new Date('2026-12-05T12:30:00.000Z'),
       },
     });
 
@@ -668,6 +687,7 @@ describe('Stage 4B.6A.3 — Privacy Policy Phase A Migration, Integrity & Concur
     let pidA = 0;
     let pidB = 0;
 
+    const dupCreatedAt = new Date('2026-12-05T13:30:00.000Z');
     const pA = prismaA.$transaction(async (tx) => {
       pidA = await getBackendPid(tx as unknown as PrismaClient);
       await tx.privacyPolicy.create({
@@ -677,6 +697,8 @@ describe('Stage 4B.6A.3 — Privacy Policy Phase A Migration, Integrity & Concur
           content: 'Body A',
           contentSha256: VALID_SHA,
           createdById: userId,
+          createdAt: dupCreatedAt,
+          updatedAt: dupCreatedAt,
         },
       });
       txAInserted.resolve();
@@ -694,6 +716,8 @@ describe('Stage 4B.6A.3 — Privacy Policy Phase A Migration, Integrity & Concur
           content: 'Body B',
           contentSha256: ALT_SHA,
           createdById: userId,
+          createdAt: dupCreatedAt,
+          updatedAt: dupCreatedAt,
         },
       });
     });
@@ -723,5 +747,280 @@ describe('Stage 4B.6A.3 — Privacy Policy Phase A Migration, Integrity & Concur
     const [resA, resB] = await Promise.allSettled([pA, pB]);
     assert.strictEqual(resA.status, 'fulfilled');
     assert.strictEqual(resB.status, 'rejected');
+  });
+
+  it('RF-R04: enforces initial draft metadata (updated_by_id/updated_at), publish/archive updated_at parity, and Unicode/ASCII whitespace rejection', async () => {
+    const t0 = new Date('2026-12-05T14:00:00.000Z');
+    const t1 = new Date('2026-12-05T14:05:00.000Z');
+    const t2 = new Date('2026-12-05T14:10:00.000Z');
+
+    // Initial draft with non-null updated_by_id rejected
+    await assert.rejects(
+      () =>
+        prismaA.$executeRaw`
+          INSERT INTO privacy_policies (id, version, title, content, content_format, content_sha256, status, revision, created_by_id, updated_by_id, created_at, updated_at)
+          VALUES (${randomUUID()}::uuid, '4.1', 'Bad Updater', 'Body', 'MARKDOWN', ${VALID_SHA}, 'DRAFT', 1, ${userId}::uuid, ${userId}::uuid, ${t0}, ${t0})
+        `,
+      /LIFECYCLE VIOLATION/,
+    );
+
+    // Initial draft with updated_at <> created_at rejected
+    await assert.rejects(
+      () =>
+        prismaA.$executeRaw`
+          INSERT INTO privacy_policies (id, version, title, content, content_format, content_sha256, status, revision, created_by_id, created_at, updated_at)
+          VALUES (${randomUUID()}::uuid, '4.2', 'Bad Timestamps', 'Body', 'MARKDOWN', ${VALID_SHA}, 'DRAFT', 1, ${userId}::uuid, ${t0}, ${t1})
+        `,
+      /LIFECYCLE VIOLATION/,
+    );
+
+    // Tab/CR/LF/NBSP/Unicode whitespace-only title & content rejected; valid multiline Markdown accepted
+    for (const blank of ['\t\r\n', '\u00A0\u2003\u3000', '   \n\t  ']) {
+      await assert.rejects(
+        () =>
+          prismaA.$executeRaw`
+            INSERT INTO privacy_policies (id, version, title, content, content_format, content_sha256, status, revision, created_by_id, created_at, updated_at)
+            VALUES (${randomUUID()}::uuid, '4.3', ${blank}, 'Valid Body', 'MARKDOWN', ${VALID_SHA}, 'DRAFT', 1, ${userId}::uuid, ${t0}, ${t0})
+          `,
+        /chk_privacy_policies_title_non_empty/,
+      );
+      await assert.rejects(
+        () =>
+          prismaA.$executeRaw`
+            INSERT INTO privacy_policies (id, version, title, content, content_format, content_sha256, status, revision, created_by_id, created_at, updated_at)
+            VALUES (${randomUUID()}::uuid, '4.4', 'Valid Title', ${blank}, 'MARKDOWN', ${VALID_SHA}, 'DRAFT', 1, ${userId}::uuid, ${t0}, ${t0})
+          `,
+        /chk_privacy_policies_content_non_empty/,
+      );
+    }
+
+    const validDraftId = randomUUID();
+    await prismaA.$executeRaw`
+      INSERT INTO privacy_policies (id, version, title, content, content_format, content_sha256, status, revision, created_by_id, created_at, updated_at)
+      VALUES (${validDraftId}::uuid, '4.5', 'Multiline Policy', E'  ## Heading\n\n  - Item 1\n', 'MARKDOWN', ${VALID_SHA}, 'DRAFT', 1, ${userId}::uuid, ${t0}, ${t0})
+    `;
+
+    // Publication with updated_at <> published_at rejected
+    await assert.rejects(
+      () =>
+        prismaA.$executeRaw`
+          UPDATE privacy_policies
+          SET status = 'ACTIVE', published_by_id = ${userId}::uuid, published_at = ${t1}, updated_at = ${t2}
+          WHERE id = ${validDraftId}::uuid
+        `,
+      /LIFECYCLE VIOLATION/,
+    );
+
+    // Archival with updated_at <> archived_at rejected
+    const currentActive = await prismaA.privacyPolicy.findFirstOrThrow({
+      where: { status: 'ACTIVE' },
+    });
+    await assert.rejects(
+      () =>
+        prismaA.$executeRaw`
+          UPDATE privacy_policies
+          SET status = 'ARCHIVED', archived_at = ${t1}, updated_at = ${t2}
+          WHERE id = ${currentActive.id}::uuid
+        `,
+      /LIFECYCLE VIOLATION/,
+    );
+  });
+
+  it('RF-R01-04 & RF-R01-05: verifies atomic rollback after partial Phase A DDL failure and clean retry on same disposable schema', async () => {
+    const allMigrations = getAllMigrationSqlPaths();
+    const firstTen = allMigrations.slice(0, 10);
+    const phaseA = allMigrations[10]!;
+
+    const rollbackSchema = `stage4b6a3_it_${randomBytes(4).toString('hex')}`;
+    const baseUrl = new URL(disposable.databaseUrl);
+    baseUrl.searchParams.set('schema', rollbackSchema);
+    const rbClient = new PrismaClient({
+      datasources: { db: { url: baseUrl.toString() } },
+    });
+    await rbClient.$connect();
+
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rms-r01-fault-'));
+    const faultSqlPath = path.join(tempDir, 'fault-phase-a.sql');
+
+    const execSqlFile = (sqlPath: string): void => {
+      execFileSync(
+        process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
+        ['exec', 'prisma', 'db', 'execute', '--file', sqlPath, '--schema', 'prisma/schema.prisma'],
+        {
+          cwd: process.cwd(),
+          env: { ...process.env, DATABASE_URL: baseUrl.toString() },
+          stdio: 'pipe',
+          shell: process.platform === 'win32',
+        },
+      );
+    };
+
+    try {
+      await prismaA.$executeRawUnsafe(`CREATE SCHEMA "${rollbackSchema}"`);
+      for (const m of firstTen) {
+        execSqlFile(m.sqlPath);
+      }
+
+      // Inject controlled fault right BEFORE COMMIT (after ALL Phase A tables, columns, FKs, indexes, triggers executed)
+      const genuineSql = fs.readFileSync(phaseA.sqlPath, 'utf8');
+      const commitIdx = genuineSql.lastIndexOf('COMMIT;');
+      assert.ok(commitIdx > 0, 'Expected explicit COMMIT; in Phase A migration');
+      const faultedSql =
+        genuineSql.slice(0, commitIdx) +
+        "\nDO $$ BEGIN RAISE EXCEPTION 'TEST_ONLY_PARTIAL_DDL_FAULT'; END $$;\n" +
+        genuineSql.slice(commitIdx);
+      fs.writeFileSync(faultSqlPath, faultedSql, 'utf8');
+
+      // RF-R01-04: Must fail and roll back ALL partial Phase A DDL
+      assert.throws(() => execSqlFile(faultSqlPath), /TEST_ONLY_PARTIAL_DDL_FAULT|Command failed/);
+
+      const remainingTables = await rbClient.$queryRaw<Array<{ table_name: string }>>`
+        SELECT table_name FROM information_schema.tables
+        WHERE table_schema = current_schema() AND table_name = 'privacy_policies'
+      `;
+      assert.strictEqual(remainingTables.length, 0);
+
+      const remainingCols = await rbClient.$queryRaw<Array<{ column_name: string }>>`
+        SELECT column_name FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'job_applications'
+          AND column_name = 'privacy_policy_id'
+      `;
+      assert.strictEqual(remainingCols.length, 0);
+
+      const remainingTriggers = await rbClient.$queryRaw<Array<{ tgname: string }>>`
+        SELECT t.tgname FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = current_schema()
+          AND t.tgname IN (
+            'trg_protect_privacy_policy_lifecycle',
+            'trg_enforce_replacement_on_policy_archive',
+            'trg_protect_job_application_consent_immutability',
+            'trg_enforce_application_policy_published'
+          )
+      `;
+      assert.strictEqual(remainingTriggers.length, 0);
+
+      // RF-R01-05: Genuine corrected migration succeeds cleanly on the same disposable schema after rollback
+      execSqlFile(phaseA.sqlPath);
+      const createdTables = await rbClient.$queryRaw<Array<{ table_name: string }>>`
+        SELECT table_name FROM information_schema.tables
+        WHERE table_schema = current_schema() AND table_name = 'privacy_policies'
+      `;
+      assert.strictEqual(createdTables.length, 1);
+    } finally {
+      await rbClient.$disconnect();
+      await prismaA.$executeRawUnsafe(`DROP SCHEMA IF EXISTS "${rollbackSchema}" CASCADE`);
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('RF-R02-02..RF-R02-07: blocks shadow-schema and pg_temp relation spoofing even under altered search_path before deferred COMMIT', async () => {
+    const shadowSchema = `stage4b6a3_it_${randomBytes(4).toString('hex')}`;
+    const realSchema = disposable.schemaName;
+    const realActive = await prismaA.privacyPolicy.findFirstOrThrow({
+      where: { status: 'ACTIVE' },
+    });
+    const realDraft = await prismaA.privacyPolicy.findFirstOrThrow({
+      where: { status: 'DRAFT' },
+    });
+    const extraVacId = randomUUID();
+    await prismaA.jobVacancy.create({
+      data: {
+        id: extraVacId,
+        departmentId: deptId,
+        title: 'Shadow Test Vac',
+        slug: `vac-shadow-${extraVacId.slice(0, 8)}`,
+        description: 'D',
+        requirements: 'R',
+        employmentType: 'FULL_TIME',
+        workLocation: 'HQ',
+        status: 'PUBLISHED',
+        publishedAt: new Date('2026-12-01T00:00:00.000Z'),
+        createdById: userId,
+      },
+    });
+
+    await prismaA.$executeRawUnsafe(`CREATE SCHEMA "${shadowSchema}"`);
+    try {
+      // Create shadow privacy_policies containing forged ACTIVE rows (including same ID as real DRAFT!)
+      await prismaA.$executeRawUnsafe(`
+        CREATE TABLE "${shadowSchema}"."privacy_policies" (
+          "id" UUID PRIMARY KEY,
+          "status" VARCHAR(20) NOT NULL
+        )
+      `);
+      await prismaA.$executeRawUnsafe(
+        `INSERT INTO "${shadowSchema}"."privacy_policies" ("id", "status") VALUES ('${realDraft.id}'::uuid, 'ACTIVE'), ('${randomUUID()}'::uuid, 'ACTIVE')`,
+      );
+
+      // RF-R02-03 & RF-R02-07: Shadow ACTIVE row + altered search_path before COMMIT cannot satisfy deferred replacement trigger
+      await assert.rejects(
+        () =>
+          prismaB.$transaction(async (tx) => {
+            await tx.$executeRawUnsafe(
+              `SET LOCAL search_path TO "${shadowSchema}", "${realSchema}"`,
+            );
+            await tx.$executeRawUnsafe(
+              `UPDATE "${realSchema}"."privacy_policies" SET "status" = 'ARCHIVED', "archived_at" = '2026-12-06T15:00:00.000Z'::timestamptz, "updated_at" = '2026-12-06T15:00:00.000Z'::timestamptz WHERE "id" = '${realActive.id}'::uuid`,
+            );
+            await tx.$executeRawUnsafe(`SET LOCAL search_path TO "${shadowSchema}"`);
+          }),
+        /LIFECYCLE VIOLATION/,
+      );
+
+      // RF-R02-04: Shadow ACTIVE row with same ID as real DRAFT cannot bypass enforce_application_policy_published
+      await assert.rejects(
+        () =>
+          prismaB.$transaction(async (tx) => {
+            await tx.$executeRawUnsafe(
+              `SET LOCAL search_path TO "${shadowSchema}", "${realSchema}"`,
+            );
+            await tx.$executeRawUnsafe(`
+              INSERT INTO "${realSchema}"."job_applications"
+                ("id", "application_number", "vacancy_id", "candidate_id", "candidate_name_snapshot", "status", "privacy_consent_at", "privacy_policy_id", "privacy_policy_version", "updated_at")
+              VALUES
+                ('${randomUUID()}'::uuid, 'MSO-261205-SHD01', '${extraVacId}'::uuid, '${candId}'::uuid, 'Budi Shadow', 'SUBMITTED', '2026-12-05T15:00:00.000Z'::timestamptz, '${realDraft.id}'::uuid, '${realDraft.version}', NOW())
+            `);
+          }),
+        /CONSENT INTEGRITY VIOLATION/,
+      );
+
+      // RF-R02-06: TEMP TABLE in pg_temp cannot bypass either trigger
+      await assert.rejects(
+        () =>
+          prismaB.$transaction(async (tx) => {
+            await tx.$executeRawUnsafe(
+              `CREATE TEMP TABLE "privacy_policies" ("id" UUID, "status" VARCHAR(20)) ON COMMIT DROP`,
+            );
+            await tx.$executeRawUnsafe(
+              `INSERT INTO pg_temp."privacy_policies" VALUES ('${realDraft.id}'::uuid, 'ACTIVE')`,
+            );
+            await tx.$executeRawUnsafe(`
+              INSERT INTO "${realSchema}"."job_applications"
+                ("id", "application_number", "vacancy_id", "candidate_id", "candidate_name_snapshot", "status", "privacy_consent_at", "privacy_policy_id", "privacy_policy_version", "updated_at")
+              VALUES
+                ('${randomUUID()}'::uuid, 'MSO-261205-TMP01', '${extraVacId}'::uuid, '${candId}'::uuid, 'Budi Temp', 'SUBMITTED', '2026-12-05T15:00:00.000Z'::timestamptz, '${realDraft.id}'::uuid, '${realDraft.version}', NOW())
+            `);
+          }),
+        /CONSENT INTEGRITY VIOLATION/,
+      );
+
+      // RF-R02-05: Valid reference to real ACTIVE policy STILL succeeds under altered search_path
+      await prismaB.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(
+          `SET LOCAL search_path TO "${shadowSchema}", "${realSchema}"`,
+        );
+        await tx.$executeRawUnsafe(`
+          INSERT INTO "${realSchema}"."job_applications"
+            ("id", "application_number", "vacancy_id", "candidate_id", "candidate_name_snapshot", "status", "privacy_consent_at", "privacy_policy_id", "privacy_policy_version", "updated_at")
+          VALUES
+            ('${randomUUID()}'::uuid, 'MSO-261205-VAL01', '${extraVacId}'::uuid, '${candId}'::uuid, 'Budi Valid', 'SUBMITTED', '2026-12-05T15:00:00.000Z'::timestamptz, '${realActive.id}'::uuid, '${realActive.version}', NOW())
+        `);
+      });
+    } finally {
+      await prismaA.$executeRawUnsafe(`DROP SCHEMA IF EXISTS "${shadowSchema}" CASCADE`);
+    }
   });
 });

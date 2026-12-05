@@ -197,6 +197,32 @@ describe('Stage 4B.6A.3 — PrivacyPolicy Domain Unit Tests', () => {
         }),
       InvalidPrivacyPolicyContentException,
     );
+    // R03: Digest-only update (without content) must also be rejected and leave state untouched
+    assert.throws(
+      () =>
+        policy.updateDraft({
+          title: 'Changed Title',
+          contentSha256: UPDATED_SHA256,
+          updatedById: EDITOR_ID,
+          updatedAt: UPDATED_AT,
+        }),
+      InvalidPrivacyPolicyContentException,
+    );
+    // R04: Whitespace-only (tabs/CR/LF/NBSP/Unicode) title or content rejected; multiline Markdown preserved verbatim
+    for (const blank of ['\t\r\n', '\u00A0\u2003\u3000', '   \n\t  ']) {
+      assert.throws(
+        () => createSampleDraft({ title: blank }),
+        InvalidPrivacyPolicyInputException,
+      );
+      assert.throws(
+        () => createSampleDraft({ content: blank }),
+        InvalidPrivacyPolicyContentException,
+      );
+    }
+    const multilineMd = '  ## Heading\n\n  - Item 1\n  - Item 2\n';
+    const mdPolicy = createSampleDraft({ content: multilineMd });
+    assert.strictEqual(mdPolicy.content, multilineMd);
+
     assert.strictEqual(policy.title, 'Recruitment Privacy Policy');
     assert.strictEqual(policy.revision, 1);
     assert.strictEqual(policy.updatedById, null);

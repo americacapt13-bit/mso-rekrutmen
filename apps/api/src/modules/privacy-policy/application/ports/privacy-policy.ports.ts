@@ -121,8 +121,12 @@ export interface ValidatedPrivacyPolicyContent {
 }
 
 /**
- * Application-layer contract for Restricted Markdown validation and content hashing.
- * Implemented in Infrastructure (`Stage 4B.6A.5`) after separate exact-version approval of `marked` (`OD-04`).
+ * Application-layer contract for Restricted Markdown validation and trusted content hashing (`R03`).
+ * - Draft create/update MUST compute `contentSha256` exclusively via `validateAndHash()`
+ *   (arbitrary caller-supplied digests are never trusted).
+ * - Publication MUST call `verifyDigest()` against the stored canonical content before activating
+ *   and reject mismatches fail-closed without silently rewriting the digest.
+ * - Implemented in Infrastructure (`Stage 4B.6A.5`) after separate exact-version approval of `marked` (`OD-04`).
  */
 export interface IPrivacyPolicyContentValidator {
   validateAndHash(rawContent: string): ValidatedPrivacyPolicyContent;
