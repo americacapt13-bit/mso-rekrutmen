@@ -218,4 +218,11 @@ Sebuah modul dianggap selesai jika:
   - `PO-4B.6A-10`: Database-backed provider replaces env provider with zero env fallback; empty table fails closed.
   - `PO-4B.6A-11`: Automated retention/erasure deferred pending company legal retention rules.
   - `PO-4B.6A-12`: Dedicated `privacy_policies.read_consents` permission for restricted consent metadata without implicit candidate PII access.
+  - **Approved Technical Design Decisions (`OD-01` through `OD-06`, 5 December 2026 — Stage 4B.6A.2 Review Fix):**
+    - `OD-01`: Never-published deleted draft versions may be reused (`UNIQUE (version)`); published versions are permanently non-reusable; draft deletions are audited with distinct `policyId` UUIDs.
+    - `OD-02`: Both `expectedRevision` and `expectedActivePolicyId` (`string | null`, explicit `null` for first publish; omitted/undefined/empty rejected `400`) are mandatory on publication.
+    - `OD-03`: Public active policy endpoint uses `Cache-Control: no-cache` + strong `ETag` over exact serialized response (no positive freshness window).
+    - `OD-04`: `marked` lexer-only Markdown validation approved in principle (exact version installation separately gated before Stage 4B.6A.5).
+    - `OD-05`: Every successful authorized consent metadata list query emits mandatory fail-closed `PRIVACY_POLICY_CONSENTS_VIEWED` audit event.
+    - `OD-06`: No standalone manual deactivate/archive endpoints in MVP; archival occurs only inside atomic replacement publication.
 - Tidak ada secret atau data sensitif di repository.
