@@ -38,24 +38,25 @@ export class GetCandidateDetailUseCase {
     }
 
     if (scope === 'ASSIGNED_RECRUITER') {
-      const isAssigned = await this.candidateRepo.isAssignedToRecruiter(
+      const scopedDetail = await this.candidateRepo.findScopedDetailById(
         candidateId,
-        query.actor.userId,
+        { assignedRecruiterId: query.actor.userId },
       );
-      if (!isAssigned) {
-        // Same forbidden error whether candidate exists or not (no existence oracle)
+      if (!scopedDetail) {
+        // Same forbidden error whether candidate is unassigned or nonexistent (no existence oracle)
         throw new PermissionDeniedException('candidates.read_pii');
       }
+      return toCandidateDetailDto(
+        scopedDetail.profile,
+        scopedDetail.applicationCount,
+      );
     }
 
-    const profile = await this.candidateRepo.findById(candidateId);
-    if (!profile) {
+    const detail = await this.candidateRepo.findScopedDetailById(candidateId);
+    if (!detail) {
       throw new EntityNotFoundException('CandidateProfile', candidateId);
     }
 
-    const applicationCount =
-      await this.candidateRepo.countApplicationsByCandidateId(candidateId);
-
-    return toCandidateDetailDto(profile, applicationCount);
+    return toCandidateDetailDto(detail.profile, detail.applicationCount);
   }
 }

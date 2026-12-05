@@ -5,6 +5,7 @@ import {
 } from '@prisma/client';
 import {
   CandidateFilterParams,
+  CandidateScopedDetailProjection,
   CandidateSummaryProjection,
   ICandidateRepository,
   ITransactionContext,
@@ -306,7 +307,9 @@ export class PrismaCandidateRepository implements ICandidateRepository {
             createdAt: true,
             _count: {
               select: {
-                applications: true,
+                applications: params.assignedRecruiterId
+                  ? { where: { assignedRecruiterId: params.assignedRecruiterId } }
+                  : true,
               },
             },
           },
@@ -338,6 +341,50 @@ export class PrismaCandidateRepository implements ICandidateRepository {
       return await client.jobApplication.count({
         where: { candidateId },
       });
+    } catch (error) {
+      throw mapPrismaDatabaseError(error);
+    }
+  }
+
+  public async findScopedDetailById(
+    candidateId: string,
+    params?: { readonly assignedRecruiterId?: string },
+    tx?: ITransactionContext,
+  ): Promise<CandidateScopedDetailProjection | null> {
+    const client = resolvePrismaClient(this.prisma, tx);
+    const assignedRecruiterId = params?.assignedRecruiterId;
+
+    try {
+      const row = await client.candidateProfile.findFirst({
+        where: {
+          id: candidateId,
+          ...(assignedRecruiterId
+            ? {
+                applications: {
+                  some: { assignedRecruiterId },
+                },
+              }
+            : {}),
+        },
+        include: {
+          _count: {
+            select: {
+              applications: assignedRecruiterId
+                ? { where: { assignedRecruiterId } }
+                : true,
+            },
+          },
+        },
+      });
+
+      if (!row) {
+        return null;
+      }
+
+      return {
+        profile: this.toDomain(row),
+        applicationCount: row._count.applications,
+      };
     } catch (error) {
       throw mapPrismaDatabaseError(error);
     }

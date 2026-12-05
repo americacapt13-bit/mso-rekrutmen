@@ -22,6 +22,7 @@ import {
 import { CandidateIdentity, CandidateProfile } from '../../../candidate/domain';
 import { VacancySlug } from '../../../vacancy/domain';
 import {
+  ApplicationNumber,
   ApplicationReapplicationPolicy,
   ExistingApplicationSummary,
   JobApplication,
@@ -44,12 +45,18 @@ import {
 
 export const PUBLIC_APPLICATION_IDEMPOTENCY_SCOPE = 'public_application_submit';
 export const MAX_APPLICATION_NUMBER_ATTEMPTS = 5;
+export const MAX_PUBLIC_RESUME_SIZE_BYTES = 5 * 1024 * 1024; // 5,242,880 bytes (PO-4B.5-01)
 export const APPLICATION_CONFIRMATION_EMAIL_TEMPLATE =
   'application_confirmation';
 
 const MAX_IDEMPOTENCY_KEY_LENGTH = 128;
 const MAX_COVER_LETTER_LENGTH = 10_000;
 const MAX_PRIVACY_POLICY_VERSION_LENGTH = 20;
+
+const CANONICAL_UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CANONICAL_UTC_ISO_REGEX =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 const ALLOWED_RESPONSE_KEYS = new Set([
   'applicationId',
@@ -110,7 +117,11 @@ function normalizeAndValidateCoverLetter(raw: unknown): string | null {
 
 function parseStoredPublicApplicationResponse(
   rawBody: unknown,
+  responseCode: number | null,
 ): PublicApplicationResponseDto {
+  if (responseCode !== 201) {
+    throw new CorruptedIdempotencyResponseException();
+  }
   if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
     throw new CorruptedIdempotencyResponseException();
   }
@@ -127,14 +138,32 @@ function parseStoredPublicApplicationResponse(
     obj;
   if (
     typeof applicationId !== 'string' ||
-    applicationId.trim().length === 0 ||
-    typeof applicationNumber !== 'string' ||
-    applicationNumber.trim().length === 0 ||
+    !CANONICAL_UUID_REGEX.test(applicationId) ||
     typeof candidateId !== 'string' ||
-    candidateId.trim().length === 0 ||
+    !CANONICAL_UUID_REGEX.test(candidateId) ||
+    typeof applicationNumber !== 'string' ||
     status !== 'SUBMITTED' ||
     typeof appliedAt !== 'string' ||
-    Number.isNaN(Date.parse(appliedAt))
+    !CANONICAL_UTC_ISO_REGEX.test(appliedAt)
+  ) {
+    throw new CorruptedIdempotencyResponseException();
+  }
+
+  // Validate applicationNumber strictly via domain VO (preserves canonical MSO and historical APP formats)
+  try {
+    const parsedAppNum = ApplicationNumber.create(applicationNumber);
+    if (parsedAppNum.getValue() !== applicationNumber) {
+      throw new CorruptedIdempotencyResponseException();
+    }
+  } catch {
+    throw new CorruptedIdempotencyResponseException();
+  }
+
+  // Verify calendar validity and exact canonical UTC ISO-8601 round-trip
+  const parsedDate = new Date(appliedAt);
+  if (
+    Number.isNaN(parsedDate.getTime()) ||
+    parsedDate.toISOString() !== appliedAt
   ) {
     throw new CorruptedIdempotencyResponseException();
   }
@@ -229,12 +258,14 @@ export class SubmitPublicApplicationUseCase {
     }
     const privacyPolicyVersion = command.privacyPolicyVersion.trim();
 
-    const activePolicyVersion =
+    // Fail closed when active privacy policy configuration is missing or unavailable.
+    // Equality against the active version is enforced ONLY on new/reclaimed claims inside the transaction
+    // so identical completed replays succeed across policy version rotations (Decision PO-4B.6-08).
+    const configuredActivePolicy =
       this.deps.privacyPolicyProvider.getActivePolicyVersion();
     if (
-      activePolicyVersion === null ||
-      activePolicyVersion.trim().length === 0 ||
-      privacyPolicyVersion !== activePolicyVersion.trim()
+      configuredActivePolicy === null ||
+      configuredActivePolicy.trim().length === 0
     ) {
       throw new InactivePrivacyPolicyException();
     }
@@ -246,6 +277,18 @@ export class SubmitPublicApplicationUseCase {
     ) {
       throw new InvalidPublicApplicationInputException(
         'A resume file is required for public application submission.',
+      );
+    }
+
+    // R-04: Enforce size bounds BEFORE allocating an owned byte snapshot
+    if (command.resume.content.byteLength === 0) {
+      throw new InvalidPublicApplicationInputException(
+        'Resume file cannot be empty.',
+      );
+    }
+    if (command.resume.content.byteLength > MAX_PUBLIC_RESUME_SIZE_BYTES) {
+      throw new InvalidPublicApplicationInputException(
+        `Resume file exceeds maximum allowed size of ${MAX_PUBLIC_RESUME_SIZE_BYTES} bytes.`,
       );
     }
 
@@ -267,7 +310,12 @@ export class SubmitPublicApplicationUseCase {
       throw new EntityNotFoundException('JobVacancy', vacancySlug.getValue());
     }
 
-    // 4. Compute canonical RFC 8785 + SHA-256 request fingerprint via approved port
+    // 4. Derive advisory lock keys & compute canonical RFC 8785 + SHA-256 fingerprint BEFORE persisting files (R-02)
+    const lockKeys = this.deps.lockKeyDeriver.derive(
+      identity.email.getValue(),
+      resolvedVacancy.id,
+    );
+
     const canonicalPayload: Record<string, unknown> = {
       vacancyId: resolvedVacancy.id.trim().toLowerCase(),
       candidateName: identity.name,
@@ -306,11 +354,6 @@ export class SubmitPublicApplicationUseCase {
     }
 
     // 6. Execute atomic UnitOfWork (up to 5 attempts on confirmed DUPLICATE_APPLICATION_NUMBER rollback)
-    const lockKeys = this.deps.lockKeyDeriver.derive(
-      identity.email.getValue(),
-      resolvedVacancy.id,
-    );
-
     for (let attempt = 1; attempt <= MAX_APPLICATION_NUMBER_ATTEMPTS; attempt += 1) {
       let reachedEndOfWork = false;
       try {
@@ -334,11 +377,23 @@ export class SubmitPublicApplicationUseCase {
               if (claim.record.status === 'COMPLETED') {
                 const replayResponse = parseStoredPublicApplicationResponse(
                   claim.record.responseBody,
+                  claim.record.responseCode,
                 );
                 reachedEndOfWork = true;
                 return { kind: 'REPLAY', response: replayResponse };
               }
               throw new IdempotencyLockTimeoutException();
+            }
+
+            // 6.1b Active privacy policy check for genuinely new/reclaimed claims (PO-4B.6-08)
+            const currentActivePolicy =
+              this.deps.privacyPolicyProvider.getActivePolicyVersion();
+            if (
+              currentActivePolicy === null ||
+              currentActivePolicy.trim().length === 0 ||
+              privacyPolicyVersion !== currentActivePolicy.trim()
+            ) {
+              throw new InactivePrivacyPolicyException();
             }
 
             // 6.2 Deterministic advisory lock for (normalizedEmail, vacancyId)
@@ -536,7 +591,7 @@ export class SubmitPublicApplicationUseCase {
         if (reachedEndOfWork) {
           // Ambiguous commit outcome: callback completed and failure happened during COMMIT/transport.
           // Fail safe: preserve quarantine file until reconciliation confirms DB state; do NOT retry.
-          this.deps.logger?.warn(
+          this.safeWarn(
             `Ambiguous commit outcome for quarantine key "${storedFile.storageKey}"; preserving file for manual/reaper reconciliation.`,
           );
           throw error;
@@ -569,9 +624,17 @@ export class SubmitPublicApplicationUseCase {
     try {
       await this.deps.fileStorage.deleteFile(storageKey);
     } catch {
-      this.deps.logger?.warn(
+      this.safeWarn(
         `Failed to clean up owned quarantine key "${storageKey}"; manual/reaper recovery required.`,
       );
+    }
+  }
+
+  private safeWarn(message: string): void {
+    try {
+      this.deps.logger?.warn(message);
+    } catch {
+      // Diagnostic logging must never mask primary outcomes or trigger repeated compensation (R-02)
     }
   }
 }

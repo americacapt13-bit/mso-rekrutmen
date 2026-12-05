@@ -15,6 +15,8 @@ export const DEFAULT_CANDIDATE_LIST_PAGE = 1;
 export const DEFAULT_CANDIDATE_LIST_LIMIT = 20;
 export const MIN_CANDIDATE_LIST_LIMIT = 1;
 export const MAX_CANDIDATE_LIST_LIMIT = 100;
+// PostgreSQL / Prisma signed 32-bit integer upper bound for OFFSET (`skip`)
+export const MAX_CANDIDATE_LIST_OFFSET = 2_147_483_647;
 
 function validatePagination(
   rawPage?: number,
@@ -26,27 +28,38 @@ function validatePagination(
 
   if (
     typeof page !== 'number' ||
-    !Number.isInteger(page) ||
+    !Number.isSafeInteger(page) ||
     page < 1
   ) {
     throw new InvalidCandidateQueryException(
-      'Pagination page must be a positive integer (>= 1).',
+      'Pagination page must be a positive safe integer (>= 1).',
     );
   }
 
   if (
     typeof limit !== 'number' ||
-    !Number.isInteger(limit) ||
+    !Number.isSafeInteger(limit) ||
     limit < MIN_CANDIDATE_LIST_LIMIT ||
     limit > MAX_CANDIDATE_LIST_LIMIT
   ) {
     throw new InvalidCandidateQueryException(
-      `Pagination limit must be an integer between ${MIN_CANDIDATE_LIST_LIMIT} and ${MAX_CANDIDATE_LIST_LIMIT}.`,
+      `Pagination limit must be a safe integer between ${MIN_CANDIDATE_LIST_LIMIT} and ${MAX_CANDIDATE_LIST_LIMIT}.`,
+    );
+  }
+
+  const skip = (page - 1) * limit;
+  if (
+    !Number.isSafeInteger(skip) ||
+    skip < 0 ||
+    skip > MAX_CANDIDATE_LIST_OFFSET
+  ) {
+    throw new InvalidCandidateQueryException(
+      'Calculated pagination offset exceeds supported persistence bounds.',
     );
   }
 
   return {
-    skip: (page - 1) * limit,
+    skip,
     take: limit,
   };
 }

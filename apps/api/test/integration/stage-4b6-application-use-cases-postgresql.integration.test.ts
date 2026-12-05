@@ -18,6 +18,7 @@ import {
 } from '../../src/modules/application/domain';
 import {
   ApplicationNumberGenerationExhaustedException,
+  InactivePrivacyPolicyException,
   SubmitPublicApplicationCommand,
   SubmitPublicApplicationDeps,
   SubmitPublicApplicationUseCase,
@@ -687,6 +688,384 @@ describe('Stage 4B.6 — Application Use Cases PostgreSQL Integration & Concurre
           candidateId: assignedRes.response.candidateId,
         }),
       PermissionDeniedException,
+    );
+  });
+
+  it('should enforce R-01 3-application multi-department recruiter-scoped list & detail counts, plus reassignment coherence', async () => {
+    const financeDeptId = randomUUID();
+    await prismaA.department.create({
+      data: {
+        id: financeDeptId,
+        name: 'Finance 4B6',
+        code: 'FIN4B6',
+        isActive: true,
+      },
+    });
+
+    const recA = randomUUID();
+    const recB = randomUUID();
+    const recC = randomUUID();
+    const recD = randomUUID();
+    await prismaA.user.createMany({
+      data: [
+        { id: recA, email: 'reca@4b6.local', username: 'reca_4b6', name: 'Rec A', status: UserStatus.ACTIVE },
+        { id: recB, email: 'recb@4b6.local', username: 'recb_4b6', name: 'Rec B', status: UserStatus.ACTIVE },
+        { id: recC, email: 'recc@4b6.local', username: 'recc_4b6', name: 'Rec C', status: UserStatus.ACTIVE },
+        { id: recD, email: 'recd@4b6.local', username: 'recd_4b6', name: 'Rec D', status: UserStatus.ACTIVE },
+      ],
+    });
+
+    const itVac1 = await seedOpenVacancy({ slug: `it-vac-1-${randomUUID().slice(0, 6)}` });
+    const itVac2 = await seedOpenVacancy({ slug: `it-vac-2-${randomUUID().slice(0, 6)}` });
+    const finVacId = randomUUID();
+    const finSlug = `fin-vac-${finVacId.slice(0, 6)}`;
+    await prismaA.jobVacancy.create({
+      data: {
+        id: finVacId,
+        departmentId: financeDeptId,
+        title: 'Finance Analyst',
+        slug: finSlug,
+        description: 'Finance role',
+        requirements: 'Accounting',
+        employmentType: 'FULL_TIME',
+        workLocation: 'Purwokerto',
+        quota: 1,
+        status: 'PUBLISHED',
+        publishedAt: new Date('2026-12-01T00:00:00.000Z'),
+        closingAt: new Date('2026-12-31T00:00:00.000Z'),
+        createdById: creatorUserId,
+      },
+    });
+
+    const multiEmail = `multi.${randomUUID().slice(0, 8)}@example.com`;
+    const submit = buildSubmitUseCase(prismaA);
+    const appA = await submit.execute(makeCommand(itVac1.slug, { candidateEmail: multiEmail }));
+    const appB = await submit.execute(makeCommand(itVac2.slug, { candidateEmail: multiEmail }));
+    const appC = await submit.execute(makeCommand(finSlug, { candidateEmail: multiEmail }));
+    const cid = appA.response.candidateId;
+    assert.strictEqual(appB.response.candidateId, cid);
+    assert.strictEqual(appC.response.candidateId, cid);
+
+    await prismaA.jobApplication.update({ where: { id: appA.response.applicationId }, data: { assignedRecruiterId: recA } });
+    await prismaA.jobApplication.update({ where: { id: appB.response.applicationId }, data: { assignedRecruiterId: recB } });
+    await prismaA.jobApplication.update({ where: { id: appC.response.applicationId }, data: { assignedRecruiterId: recC } });
+
+    const repo = new PrismaCandidateRepository(prismaA);
+    const listUc = new ListCandidatesUseCase(repo);
+    const detailUc = new GetCandidateDetailUseCase(repo);
+
+    const actorFor = (userId: string, roles: string[]): ActorContext => ({
+      userId,
+      sessionId: randomUUID(),
+      activeRoles: roles,
+      effectivePermissions: ['candidates.read', 'candidates.read_pii'],
+    });
+
+    // Centralized HR Manager sees count 3 (list & detail)
+    const hrList = await listUc.execute({ actor: actorFor(creatorUserId, ['hr-manager']), search: multiEmail });
+    assert.strictEqual(hrList.totalCount, 1);
+    assert.strictEqual(hrList.items[0]!.applicationCount, 3);
+    const hrDetail = await detailUc.execute({ actor: actorFor(creatorUserId, ['hr-manager']), candidateId: cid });
+    assert.strictEqual(hrDetail.applicationCount, 3);
+
+    // Recruiter A, B, C each see strictly 1 (shared IT department does NOT grant Rec A access to App B!)
+    for (const rid of [recA, recB, recC]) {
+      const rList = await listUc.execute({ actor: actorFor(rid, ['recruiter']), search: multiEmail });
+      assert.strictEqual(rList.totalCount, 1);
+      assert.strictEqual(rList.items[0]!.applicationCount, 1);
+      const rDetail = await detailUc.execute({ actor: actorFor(rid, ['recruiter']), candidateId: cid });
+      assert.strictEqual(rDetail.applicationCount, 1);
+    }
+
+    // Unassigned Recruiter D gets empty list & PermissionDeniedException on detail
+    const dList = await listUc.execute({ actor: actorFor(recD, ['recruiter']), search: multiEmail });
+    assert.strictEqual(dList.totalCount, 0);
+    await assert.rejects(
+      () => detailUc.execute({ actor: actorFor(recD, ['recruiter']), candidateId: cid }),
+      PermissionDeniedException,
+    );
+
+    // Reassign App B from Rec B -> Rec A: Rec A now sees 2, Rec B loses access immediately
+    await prismaA.jobApplication.update({
+      where: { id: appB.response.applicationId },
+      data: { assignedRecruiterId: recA },
+    });
+    assert.strictEqual(
+      (await detailUc.execute({ actor: actorFor(recA, ['recruiter']), candidateId: cid })).applicationCount,
+      2,
+    );
+    assert.strictEqual(
+      (await listUc.execute({ actor: actorFor(recB, ['recruiter']), search: multiEmail })).totalCount,
+      0,
+    );
+    await assert.rejects(
+      () => detailUc.execute({ actor: actorFor(recB, ['recruiter']), candidateId: cid }),
+      PermissionDeniedException,
+    );
+  });
+
+  it('should enforce PO-4B.6-08 privacy policy rotation replay matrix on real PostgreSQL without mutating original consent', async () => {
+    let activeVersion: string | null = '1.0';
+    const dynamicPolicyProvider = {
+      getActivePolicyVersion: () => activeVersion,
+    };
+
+    const vac1 = await seedOpenVacancy();
+    const vac2 = await seedOpenVacancy();
+    const email = `policy.${randomUUID().slice(0, 8)}@example.com`;
+    const resumeBytes = Buffer.from('%PDF-1.7\nPolicy Matrix Resume\n%%EOF\n');
+    const idemKey = `policy-key-${randomUUID()}`;
+
+    const useCase = buildSubmitUseCase(prismaA, {
+      privacyPolicyProvider: dynamicPolicyProvider,
+    });
+
+    // 1. New request with active 1.0 -> succeeds
+    const cmd10 = makeCommand(vac1.slug, {
+      candidateEmail: email,
+      privacyPolicyVersion: '1.0',
+      idempotencyKey: idemKey,
+      resume: {
+        content: resumeBytes,
+        originalFilename: 'cv.pdf',
+        declaredMimeType: 'application/pdf',
+      },
+    });
+    const first = await useCase.execute(cmd10);
+    assert.strictEqual(first.replayed, false);
+    const originalApp = await prismaA.jobApplication.findUniqueOrThrow({
+      where: { id: first.response.applicationId },
+    });
+    assert.strictEqual(originalApp.privacyPolicyVersion, '1.0');
+
+    // 2. Identical replay while 1.0 active -> returns original response
+    const replay10 = await useCase.execute(cmd10);
+    assert.strictEqual(replay10.replayed, true);
+    assert.deepStrictEqual(replay10.response, first.response);
+
+    // 3. Rotate active policy to 1.1 -> identical replay with 1.0 STILL succeeds (PO-4B.6-08)!
+    activeVersion = '1.1';
+    const replayAfterRotation = await useCase.execute(cmd10);
+    assert.strictEqual(replayAfterRotation.replayed, true);
+    assert.deepStrictEqual(replayAfterRotation.response, first.response);
+
+    // Original consent timestamp & policy version remain completely untouched
+    const appAfterReplay = await prismaA.jobApplication.findUniqueOrThrow({
+      where: { id: first.response.applicationId },
+    });
+    assert.strictEqual(appAfterReplay.privacyPolicyVersion, '1.0');
+    assert.strictEqual(
+      appAfterReplay.privacyConsentAt.getTime(),
+      originalApp.privacyConsentAt.getTime(),
+    );
+
+    // 4. Same key with changed policy version (1.1) -> IdempotencyPayloadConflictException
+    await assert.rejects(
+      () => useCase.execute({ ...cmd10, privacyPolicyVersion: '1.1' }),
+      IdempotencyPayloadConflictException,
+    );
+
+    // 5. New key with outdated 1.0 while 1.1 is active -> InactivePrivacyPolicyException & rolled back
+    const outdatedKey = `outdated-${randomUUID()}`;
+    await assert.rejects(
+      () =>
+        useCase.execute(
+          makeCommand(vac2.slug, {
+            candidateEmail: email,
+            privacyPolicyVersion: '1.0',
+            idempotencyKey: outdatedKey,
+          }),
+        ),
+      InactivePrivacyPolicyException,
+    );
+    assert.strictEqual(
+      await prismaA.idempotencyRecord.findUnique({
+        where: {
+          scope_idempotencyKey: {
+            scope: 'public_application_submit',
+            idempotencyKey: outdatedKey,
+          },
+        },
+      }),
+      null,
+    );
+
+    // 6. New key with active 1.1 -> succeeds
+    const valid11 = await useCase.execute(
+      makeCommand(vac2.slug, {
+        candidateEmail: email,
+        privacyPolicyVersion: '1.1',
+      }),
+    );
+    assert.strictEqual(valid11.replayed, false);
+
+    // 7. Close vac1 + active policy 1.1 -> unexpired replay of vac1 (1.0) STILL succeeds!
+    await prismaA.jobVacancy.update({
+      where: { id: vac1.id },
+      data: {
+        status: 'CLOSED',
+        closedAt: new Date('2026-12-03T12:00:00.000Z'),
+        closedById: creatorUserId,
+      },
+    });
+    const replayClosedAndRotated = await useCase.execute(cmd10);
+    assert.strictEqual(replayClosedAndRotated.replayed, true);
+    assert.deepStrictEqual(replayClosedAndRotated.response, first.response);
+
+    // 8. Expire idempotency record -> retry with outdated 1.0 while 1.1 active -> reclaimed & REJECTED!
+    await prismaA.idempotencyRecord.update({
+      where: {
+        scope_idempotencyKey: {
+          scope: 'public_application_submit',
+          idempotencyKey: idemKey,
+        },
+      },
+      data: {
+        lockedAt: new Date('2019-12-30T00:00:00.000Z'),
+        expiresAt: new Date('2020-01-01T00:00:00.000Z'),
+      },
+    });
+    await assert.rejects(
+      () => useCase.execute(cmd10),
+      InactivePrivacyPolicyException,
+    );
+
+    // 9. Missing active policy configuration -> fail closed
+    activeVersion = null;
+    await assert.rejects(
+      () => useCase.execute(cmd10),
+      InactivePrivacyPolicyException,
+    );
+  });
+
+  it('should verify submit-before-close lock order (pg_blocking_pids), post-lock deadline expiry, concurrent active-app prevention, concurrent idempotency, and audit/finalize rollback', async () => {
+    // 1. Submit-before-close lock order (Scenario B with pg_blocking_pids)
+    const vacB = await seedOpenVacancy();
+    const shareHeld = createDeferred<void>();
+    const releaseSubmit = createDeferred<void>();
+    const realCandRepoA = new PrismaCandidateRepository(prismaA);
+
+    const pausedSubmit = buildSubmitUseCase(prismaA, {
+      candidateRepo: {
+        ...realCandRepoA,
+        async findOrCreateByEmail(profile, tx) {
+          shareHeld.resolve();
+          await withTimeout(releaseSubmit.promise, 5000, 'releaseSubmit');
+          return realCandRepoA.findOrCreateByEmail(profile, tx);
+        },
+      } as unknown as PrismaCandidateRepository,
+    });
+
+    const submitP = pausedSubmit.execute(makeCommand(vacB.slug));
+    await withTimeout(shareHeld.promise, 5000, 'shareHeld');
+
+    const uowB = new PrismaUnitOfWork(prismaB);
+    const closeP = uowB.execute(async (tx) => {
+      const repoB = new PrismaJobVacancyRepository(prismaB);
+      const v = await repoB.findByIdForUpdate(vacB.id, tx);
+      assert.ok(v);
+      v.close(creatorUserId, new Date('2026-12-03T10:02:00.000Z'));
+      await repoB.save(v, tx);
+    });
+
+    const blockingB = await waitForBlockingPids(prismaA);
+    assert.ok(blockingB.length > 0, 'Expected close FOR UPDATE to block behind submit FOR SHARE');
+    releaseSubmit.resolve();
+
+    const submitResB = await submitP;
+    await closeP;
+    assert.strictEqual(submitResB.replayed, false);
+    const closedVacB = await prismaA.jobVacancy.findUniqueOrThrow({ where: { id: vacB.id } });
+    assert.strictEqual(closedVacB.status, 'CLOSED');
+
+    // 2. Deadline passes while waiting on vacancy lock -> fresh post-lock clock rejects!
+    const dlTime = new Date('2026-12-03T10:10:00.000Z');
+    const dlVac = await seedOpenVacancy({ closingAt: dlTime });
+    let clockNow = new Date('2026-12-03T10:09:59.000Z');
+    const dlLockHeld = createDeferred<void>();
+    const dlRelease = createDeferred<void>();
+
+    const dlBlocker = uowB.execute(async (tx) => {
+      await new PrismaJobVacancyRepository(prismaB).findByIdForUpdate(dlVac.id, tx);
+      dlLockHeld.resolve();
+      await withTimeout(dlRelease.promise, 5000, 'dlRelease');
+    });
+    await withTimeout(dlLockHeld.promise, 5000, 'dlLockHeld');
+    const dlSubmitP = buildSubmitUseCase(prismaA, {
+      clock: { now: () => clockNow },
+    }).execute(makeCommand(dlVac.slug));
+    const dlBlocking = await waitForBlockingPids(prismaA);
+    assert.ok(dlBlocking.length > 0);
+    // Advance clock to exact exclusive deadline while submit is waiting on FOR SHARE
+    clockNow = dlTime;
+    dlRelease.resolve();
+    await dlBlocker;
+    await assert.rejects(() => dlSubmitP, VacancyNotOpenForApplicationException);
+
+    // 3. Concurrent active-application prevention (same email + same vacancy + DIFFERENT idempotency keys)
+    const activeVac = await seedOpenVacancy();
+    const activeEmail = `race.${randomUUID().slice(0, 8)}@example.com`;
+    const settledActive = await Promise.allSettled([
+      buildSubmitUseCase(prismaA).execute(makeCommand(activeVac.slug, { candidateEmail: activeEmail })),
+      buildSubmitUseCase(prismaB).execute(makeCommand(activeVac.slug, { candidateEmail: activeEmail })),
+    ]);
+    const activeWins = settledActive.filter((s) => s.status === 'fulfilled');
+    const activeLosses = settledActive.filter((s) => s.status === 'rejected');
+    assert.strictEqual(activeWins.length, 1);
+    assert.strictEqual(activeLosses.length, 1);
+    assert.ok(activeLosses[0]!.reason instanceof ApplicationAlreadyActiveException);
+
+    // 4. Concurrent same-key same-hash idempotency on separate connections -> 1 created + 1 replay
+    const idemVac = await seedOpenVacancy();
+    const sharedCmd = makeCommand(idemVac.slug);
+    const [idem1, idem2] = await Promise.all([
+      buildSubmitUseCase(prismaA).execute(sharedCmd),
+      buildSubmitUseCase(prismaB).execute(sharedCmd),
+    ]);
+    assert.deepStrictEqual(idem1.response, idem2.response);
+    assert.strictEqual([idem1.replayed, idem2.replayed].filter(Boolean).length, 1);
+
+    // 5. Real PostgreSQL atomic rollback on audit failure AND idempotency finalization failure
+    const auditFailCmd = makeCommand(idemVac.slug);
+    await assert.rejects(
+      () =>
+        buildSubmitUseCase(prismaA, {
+          auditRepo: {
+            append: async () => {
+              throw new Error('PG_AUDIT_FAIL');
+            },
+          },
+        }).execute(auditFailCmd),
+      (err: unknown) => err instanceof Error && err.message === 'PG_AUDIT_FAIL',
+    );
+    assert.strictEqual(
+      await prismaA.candidateProfile.findUnique({
+        where: { email: auditFailCmd.candidateEmail.trim().toLowerCase() },
+      }),
+      null,
+    );
+
+    const finalizeFailCmd = makeCommand(idemVac.slug);
+    const realIdemA = new PrismaIdempotencyRepository(prismaA);
+    await assert.rejects(
+      () =>
+        buildSubmitUseCase(prismaA, {
+          idempotencyRepo: {
+            claimAtomic: (p, tx) => realIdemA.claimAtomic(p, tx),
+            findByScopeAndKey: (s, k, tx) => realIdemA.findByScopeAndKey(s, k, tx),
+            deleteExpiredRecords: (d) => realIdemA.deleteExpiredRecords(d),
+            finalize: async () => {
+              throw new Error('PG_FINALIZE_FAIL');
+            },
+          },
+        }).execute(finalizeFailCmd),
+      (err: unknown) => err instanceof Error && err.message === 'PG_FINALIZE_FAIL',
+    );
+    assert.strictEqual(
+      await prismaA.candidateProfile.findUnique({
+        where: { email: finalizeFailCmd.candidateEmail.trim().toLowerCase() },
+      }),
+      null,
     );
   });
 });

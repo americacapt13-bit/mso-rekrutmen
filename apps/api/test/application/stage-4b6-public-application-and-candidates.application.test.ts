@@ -33,6 +33,7 @@ import {
   CorruptedIdempotencyResponseException,
   InactivePrivacyPolicyException,
   InvalidPublicApplicationInputException,
+  MAX_PUBLIC_RESUME_SIZE_BYTES,
   SubmitPublicApplicationCommand,
   SubmitPublicApplicationDeps,
   SubmitPublicApplicationUseCase,
@@ -172,6 +173,7 @@ function createSubmissionHarness(overrides?: Partial<SubmitPublicApplicationDeps
       findPaginated: async () => ({ items: [], totalCount: 0 }),
       findPaginatedSummaries: async () => ({ items: [], totalCount: 0 }),
       countApplicationsByCandidateId: async () => 0,
+      findScopedDetailById: async () => null,
       isAssignedToRecruiter: async () => false,
       isAssignedToInterviewer: async () => false,
     } as ICandidateRepository,
@@ -325,8 +327,34 @@ describe('Stage 4B.6 — Application Use Cases Unit Tests', () => {
               },
             }),
           ),
-        ResumeFileValidationException,
+        InvalidPublicApplicationInputException,
       );
+
+      // R-04: Oversized resume (> 5 MiB) rejected BEFORE validator or storage allocation
+      let validatorCalledOnOversize = false;
+      const oversizeHarness = createSubmissionHarness({
+        resumeValidator: {
+          async validate() {
+            validatorCalledOnOversize = true;
+            throw new ResumeFileValidationException('FILE_TOO_LARGE', 'too large');
+          },
+        },
+      });
+      await assert.rejects(
+        () =>
+          oversizeHarness.useCase.execute(
+            makeValidCommand({
+              resume: {
+                content: new Uint8Array(MAX_PUBLIC_RESUME_SIZE_BYTES + 1),
+                originalFilename: 'huge.pdf',
+                declaredMimeType: 'application/pdf',
+              },
+            }),
+          ),
+        InvalidPublicApplicationInputException,
+      );
+      assert.strictEqual(validatorCalledOnOversize, false);
+      assert.strictEqual(oversizeHarness.storedFiles.size, 0);
 
       // Fail-closed EnvPrivacyPolicyProvider when PRIVACY_POLICY_VERSION is unset
       const unconfigured = createSubmissionHarness({
@@ -636,6 +664,167 @@ describe('Stage 4B.6 — Application Use Cases Unit Tests', () => {
       );
       assert.strictEqual(conflictHarness.storedFiles.size, 0);
     });
+
+    it('should handle lock-key derivation failure, checksum/size mismatch, throwing logger during cleanup/replay/ambiguous commit, and strict R-03 replay validation', async () => {
+      // 1. R-02: Lock key derivation failure happens BEFORE file storage -> zero orphan files
+      const lockFailHarness = createSubmissionHarness({
+        lockKeyDeriver: {
+          derive() {
+            throw new Error('LOCK_KEY_DERIVE_FAILED');
+          },
+        },
+      });
+      await assert.rejects(
+        () => lockFailHarness.useCase.execute(makeValidCommand()),
+        (err: unknown) =>
+          err instanceof Error && err.message === 'LOCK_KEY_DERIVE_FAILED',
+      );
+      assert.strictEqual(lockFailHarness.storedFiles.size, 0);
+
+      // 2. R-02: Stored checksum mismatch cleans up owned file
+      const base = createSubmissionHarness();
+      const checksumMismatch = createSubmissionHarness({
+        fileStorage: {
+          ...base.deps.fileStorage,
+          async saveToQuarantine(input) {
+            const res = await base.deps.fileStorage.saveToQuarantine(input);
+            return { ...res, sha256: '0'.repeat(64) };
+          },
+        },
+      });
+      await assert.rejects(
+        () => checksumMismatch.useCase.execute(makeValidCommand()),
+        InvalidPublicApplicationInputException,
+      );
+      assert.strictEqual(base.storedFiles.size, 0);
+
+      // 3. R-02: Throwing logger during cleanup failure & ambiguous commit NEVER masks primary error
+      const throwingLogger = {
+        warn() {
+          throw new Error('LOGGER_CRASHED');
+        },
+      };
+      const loggerCleanupFail = createSubmissionHarness({
+        auditRepo: {
+          append: async () => {
+            throw new Error('PRIMARY_AUDIT_FAIL');
+          },
+        },
+        fileStorage: {
+          ...createSubmissionHarness().deps.fileStorage,
+          deleteFile: async () => {
+            throw new Error('UNLINK_FAIL');
+          },
+        },
+        logger: throwingLogger,
+      });
+      await assert.rejects(
+        () => loggerCleanupFail.useCase.execute(makeValidCommand()),
+        (err: unknown) =>
+          err instanceof Error && err.message === 'PRIMARY_AUDIT_FAIL',
+      );
+
+      const loggerAmbiguous = createSubmissionHarness({
+        unitOfWork: {
+          async execute<T>(work: (tx: ITransactionContext) => Promise<T>): Promise<T> {
+            await work({ transactionId: 'tx-ambig-log' });
+            throw new Error('COMMIT_TIMEOUT');
+          },
+          async acquireAdvisoryLock(): Promise<void> {},
+        },
+        logger: throwingLogger,
+      });
+      await assert.rejects(
+        () => loggerAmbiguous.useCase.execute(makeValidCommand()),
+        (err: unknown) =>
+          err instanceof Error && err.message === 'COMMIT_TIMEOUT',
+      );
+      assert.strictEqual(loggerAmbiguous.storedFiles.size, 1);
+
+      // 4. R-02 + PO-4B.6-08: Successful replay across policy rotation even when BOTH cleanup & logger throw
+      const validStoredResponse = {
+        applicationId: randomUUID(),
+        applicationNumber: 'APP-20260115-X9Y8Z', // historical format also accepted (R-03)
+        candidateId: randomUUID(),
+        status: 'SUBMITTED' as const,
+        appliedAt: '2026-12-03T10:00:00.000Z',
+      };
+      const replayLoggerCrash = createSubmissionHarness({
+        privacyPolicyProvider: { getActivePolicyVersion: () => '1.1' },
+        idempotencyRepo: {
+          ...createSubmissionHarness().deps.idempotencyRepo,
+          async claimAtomic(params) {
+            return {
+              isNewClaim: false,
+              record: {
+                id: randomUUID(),
+                scope: params.scope,
+                idempotencyKey: params.idempotencyKey,
+                requestHash: params.requestHash,
+                status: 'COMPLETED',
+                responseCode: 201,
+                responseBody: validStoredResponse,
+                expiresAt: new Date(Date.now() + 3600_000),
+              },
+            };
+          },
+        },
+        fileStorage: {
+          ...createSubmissionHarness().deps.fileStorage,
+          deleteFile: async () => {
+            throw new Error('CLEANUP_FAIL');
+          },
+        },
+        logger: throwingLogger,
+      });
+      const replayResult = await replayLoggerCrash.useCase.execute(
+        makeValidCommand({ privacyPolicyVersion: '1.0' }),
+      );
+      assert.strictEqual(replayResult.replayed, true);
+      assert.deepStrictEqual(replayResult.response, validStoredResponse);
+
+      // 5. R-03: Strict stored response validation rejects bad responseCode, bad UUID, bad appNumber, non-canonical ISO
+      const invalidCases: Array<{ code: number | null; body: unknown }> = [
+        { code: 200, body: validStoredResponse },
+        { code: null, body: validStoredResponse },
+        { code: 201, body: { ...validStoredResponse, applicationId: 'not-a-uuid' } },
+        { code: 201, body: { ...validStoredResponse, candidateId: '12345' } },
+        { code: 201, body: { ...validStoredResponse, applicationNumber: 'INVALID-123' } },
+        { code: 201, body: { ...validStoredResponse, applicationNumber: 'mso-261203-aaaaa' } },
+        { code: 201, body: { ...validStoredResponse, appliedAt: '2026-12-03 10:00:00' } },
+        { code: 201, body: { ...validStoredResponse, appliedAt: '2026-12-03T10:00:00+07:00' } },
+        { code: 201, body: { ...validStoredResponse, appliedAt: '2026-02-30T10:00:00.000Z' } },
+        { code: 201, body: { ...validStoredResponse, extra: 'leak' } },
+        { code: 201, body: null },
+        { code: 201, body: [] },
+      ];
+      for (const bad of invalidCases) {
+        const h = createSubmissionHarness({
+          idempotencyRepo: {
+            ...createSubmissionHarness().deps.idempotencyRepo,
+            async claimAtomic(params) {
+              return {
+                isNewClaim: false,
+                record: {
+                  id: randomUUID(),
+                  scope: params.scope,
+                  idempotencyKey: params.idempotencyKey,
+                  requestHash: params.requestHash,
+                  status: 'COMPLETED',
+                  responseCode: bad.code,
+                  responseBody: bad.body,
+                  expiresAt: new Date(Date.now() + 3600_000),
+                },
+              };
+            },
+          },
+        });
+        await assert.rejects(
+          () => h.useCase.execute(makeValidCommand()),
+          CorruptedIdempotencyResponseException,
+        );
+      }
+    });
   });
 
   describe('C. ListCandidatesUseCase & GetCandidateDetailUseCase — Authorization, Scope & Projections', () => {
@@ -752,10 +941,16 @@ describe('Stage 4B.6 — Application Use Cases Unit Tests', () => {
         assignedRecruiterId: recruiterId,
       });
 
-      // Invalid pagination bounds rejected
+      // Invalid pagination bounds rejected (R-04: including NaN, Infinity, unsafe int, string, INT4 offset overflow)
       for (const bad of [
         { page: 0, limit: 20 },
+        { page: -1, limit: 20 },
         { page: 1.5, limit: 20 },
+        { page: Number.NaN, limit: 20 },
+        { page: Number.POSITIVE_INFINITY, limit: 20 },
+        { page: Number.MAX_SAFE_INTEGER, limit: 10 },
+        { page: 21_474_838, limit: 100 }, // (page-1)*100 > 2_147_483_647 INT4 overflow
+        { page: '1' as unknown as number, limit: 20 },
         { page: 1, limit: 0 },
         { page: 1, limit: 101 },
       ]) {
@@ -773,13 +968,20 @@ describe('Stage 4B.6 — Application Use Cases Unit Tests', () => {
       }
     });
 
-    it('should enforce candidates.read_pii permission, resource scope without existence oracle, and lossless detail projection in GetCandidateDetailUseCase', async () => {
+    it('should enforce candidates.read_pii permission, single-query scoped detail without existence oracle, and lossless detail projection in GetCandidateDetailUseCase (R-01)', async () => {
       const repo = {
-        findById: async (id: string) => (id === candidateId ? sampleProfile : null),
-        countApplicationsByCandidateId: async () => 3,
-        isAssignedToRecruiter: async (cid: string, rid: string) =>
-          cid === candidateId && rid === recruiterId,
-        isAssignedToInterviewer: async () => false,
+        findScopedDetailById: async (
+          id: string,
+          params?: { readonly assignedRecruiterId?: string },
+        ) => {
+          if (id !== candidateId) return null;
+          if (params?.assignedRecruiterId) {
+            return params.assignedRecruiterId === recruiterId
+              ? { profile: sampleProfile, applicationCount: 1 }
+              : null;
+          }
+          return { profile: sampleProfile, applicationCount: 3 };
+        },
       } as unknown as ICandidateRepository;
 
       const detailUseCase = new GetCandidateDetailUseCase(repo);
@@ -839,8 +1041,8 @@ describe('Stage 4B.6 — Application Use Cases Unit Tests', () => {
         PermissionDeniedException,
       );
 
-      // Assigned recruiter allowed and receives lossless approved detail DTO (no storageKey/resumeBytes)
-      const detail = await detailUseCase.execute({
+      // Assigned recruiter receives recruiter-scoped applicationCount (1, NOT 3!) and no storageKey
+      const recDetail = await detailUseCase.execute({
         actor: makeActor({
           userId: recruiterId,
           activeRoles: ['recruiter'],
@@ -848,15 +1050,26 @@ describe('Stage 4B.6 — Application Use Cases Unit Tests', () => {
         }),
         candidateId,
       });
-      assert.strictEqual(detail.id, candidateId);
-      assert.strictEqual(detail.phone, '+62811112222');
-      assert.strictEqual(detail.dateOfBirth, '1995-05-15');
-      assert.strictEqual(detail.address, 'Jl. Merdeka 10, Purwokerto');
-      assert.strictEqual(detail.linkedinUrl, 'https://linkedin.com/in/alice');
-      assert.strictEqual(detail.portfolioUrl, 'https://alice.dev');
-      assert.strictEqual(detail.summary, 'Staff Engineer');
-      assert.strictEqual(detail.applicationCount, 3);
-      assert.strictEqual('storageKey' in detail, false);
+      assert.strictEqual(recDetail.id, candidateId);
+      assert.strictEqual(recDetail.applicationCount, 1);
+      assert.strictEqual(recDetail.phone, '+62811112222');
+      assert.strictEqual(recDetail.dateOfBirth, '1995-05-15');
+      assert.strictEqual(recDetail.address, 'Jl. Merdeka 10, Purwokerto');
+      assert.strictEqual(recDetail.linkedinUrl, 'https://linkedin.com/in/alice');
+      assert.strictEqual(recDetail.portfolioUrl, 'https://alice.dev');
+      assert.strictEqual(recDetail.summary, 'Staff Engineer');
+      assert.strictEqual('storageKey' in recDetail, false);
+
+      // Centralized HR Manager (including multi-role hr-manager + recruiter) receives complete applicationCount (3)
+      const hrDetail = await detailUseCase.execute({
+        actor: makeActor({
+          userId: hrId,
+          activeRoles: ['hr-manager', 'recruiter'],
+          effectivePermissions: ['candidates.read_pii'],
+        }),
+        candidateId,
+      });
+      assert.strictEqual(hrDetail.applicationCount, 3);
 
       // HR Manager unknown candidate -> EntityNotFoundException
       await assert.rejects(

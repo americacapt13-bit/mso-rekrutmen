@@ -304,6 +304,13 @@ Kode ini hanya ilustrasi. Implementasi harus memastikan guard membaca permission
 
 - Interviewer hanya dapat melihat jadwal interview, kandidat, dan memberikan penilaian sesuai assignment yang ditugaskan kepadanya.
 - Recruiter hanya dapat memproses dan mengubah tahapan lamaran dalam lingkup departemen/pekerjaan yang menjadi tanggung jawabnya.
+
+> **Product Owner Amendment (5 December 2026 — PO-4B.6-01 through PO-4B.6-04):**
+> - **PO-4B.6-01 (Centralized HR):** `hr-manager` is centralized operational HR across all departments (department membership must not restrict HR Manager access or application counts).
+> - **PO-4B.6-02 (Recruiter Assignment Scope):** `recruiter` is strictly restricted to explicitly assigned job applications (`assigned_recruiter_id`), NOT department membership. Both candidate list and candidate detail `applicationCount` follow recruiter assignment scope.
+> - **PO-4B.6-03 (Internal Interviewers — Stage 4D):** Restricted to explicitly assigned interviews and minimum necessary candidate data (currently denied candidate operational access in Stage 4B.6).
+> - **PO-4B.6-04 (External Interviewers — Business Direction, Pending Stage 4D Design):** Temporary assignment-scoped access via secure invitation link + email OTP without permanent RMS accounts, no general dashboard/browsing/unrestricted CV export, expiring and revocable sessions, and audit logging.
+> - **Super Admin:** Never receives an implicit candidate PII/resource-scope bypass.
 - Management dapat melihat ringkasan agregat dan laporan analitik, namun tidak otomatis dapat mengakses dokumen sensitif tanpa permission eksplisit.
 - Seluruh data kandidat (profil pelamar, dokumen CV, hasil screening, riwayat lamaran, dan evaluasi interview) bersifat konfidensial dan hanya dapat diakses oleh akun internal perusahaan yang terotentikasi dan memiliki permission yang sah.
 - Pengguna publik/unauthenticated tidak memiliki akses ke database kandidat atau endpoint internal apapun.

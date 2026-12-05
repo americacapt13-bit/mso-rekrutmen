@@ -25,6 +25,11 @@ export interface CandidateSummaryProjection {
   readonly createdAt: Date;
 }
 
+export interface CandidateScopedDetailProjection {
+  readonly profile: CandidateProfile;
+  readonly applicationCount: number;
+}
+
 export interface ICandidateRepository {
   findById(
     id: string,
@@ -70,6 +75,17 @@ export interface ICandidateRepository {
     candidateId: string,
     tx?: ITransactionContext,
   ): Promise<number>;
+
+  /**
+   * Single-statement scoped detail projection evaluating candidate existence,
+   * optional recruiter assignment scope, profile fields, and scoped applicationCount coherently.
+   * Returns `null` when the candidate does not exist or is outside the specified recruiter scope.
+   */
+  findScopedDetailById(
+    candidateId: string,
+    params?: { readonly assignedRecruiterId?: string },
+    tx?: ITransactionContext,
+  ): Promise<CandidateScopedDetailProjection | null>;
 
   /**
    * Resource-scope check: returns true if the recruiter is assigned to at least one

@@ -544,7 +544,7 @@ describe('Stage 4B.4 — Prisma Repository Adapters PostgreSQL Integration & Con
         },
       });
 
-      // Summary projection scoped to recruiterUserId
+      // Summary projection scoped to recruiterUserId (PO-4B.6-03 / R-01: counts ONLY recruiter's assigned applications)
       const scopedSummaries = await candidateRepoA.findPaginatedSummaries({
         skip: 0,
         take: 10,
@@ -554,7 +554,7 @@ describe('Stage 4B.4 — Prisma Repository Adapters PostgreSQL Integration & Con
       assert.strictEqual(scopedSummaries.items.length, 1);
       const summary = scopedSummaries.items[0];
       assert.strictEqual(summary.id, scopedCandId);
-      assert.strictEqual(summary.applicationCount, 2);
+      assert.strictEqual(summary.applicationCount, 1);
       assert.deepStrictEqual(Object.keys(summary).sort(), [
         'applicationCount',
         'createdAt',
@@ -578,13 +578,14 @@ describe('Stage 4B.4 — Prisma Repository Adapters PostgreSQL Integration & Con
       });
       assert.strictEqual(byAddressSearch.totalCount, 0);
 
-      // Search by name matches
+      // Unscoped search by name matches and returns full applicationCount (2)
       const byNameSearch = await candidateRepoA.findPaginatedSummaries({
         skip: 0,
         take: 10,
         search: 'Scoped Alpha',
       });
       assert.strictEqual(byNameSearch.totalCount, 1);
+      assert.strictEqual(byNameSearch.items[0].applicationCount, 2);
 
       // Count & resource-scope queries
       assert.strictEqual(

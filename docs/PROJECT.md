@@ -194,4 +194,15 @@ Sebuah modul dianggap selesai jika:
 - Swagger/API contract diperbarui.
 - UI responsive, accessible, dan konsisten dengan design system.
 - Dokumentasi dan migration diperbarui.
+
+---
+
+## 10. Product Owner Decisions Addendum (5 December 2026 — PO-4B.6-01 through PO-4B.6-08)
+
+- **PO-4B.6-01 (Centralized HR):** One centralized HR (`hr-manager`) manages recruitment across all departments; department membership does not restrict centralized HR access.
+- **PO-4B.6-02 (Recruiter Assignment Scope):** `recruiter` remains preserved for future expansion and is strictly restricted to explicitly assigned applications (not department membership); both list and detail application counts follow recruiter assignment scope.
+- **PO-4B.6-03 (Internal Interviewers — Planned Stage 4D):** Authenticated RMS accounts restricted to explicitly assigned interviews and minimum necessary candidate information.
+- **PO-4B.6-04 (External Interviewers — Approved Business Direction, Pending Stage 4D Design):** Temporary restricted access via secure invitation link + email OTP without permanent RMS accounts, assignment-specific authorization, expiring/revocable sessions, audit trail, and no general dashboard/browsing/unrestricted CV export. Final technical design belongs to Stage 4D (email delivery coordinated with Stage 4F).
+- **PO-4B.6-05 / PO-4B.6-06 / PO-4B.6-07 (Dynamic Privacy Policy Management — Planned Stage 4B.6A):** Privacy policies will be managed via `Settings > Privacy Policy` (dashboard UI in Stage 5A; public consent UI in Stage 5B; backend/schema/API in new **Stage 4B.6A**). Proposed lifecycle `DRAFT → ACTIVE → ARCHIVED` with one active version, immutable published content, and audit trail. Planned initial version identifier is `1.0` (identifier only — actual legal content must be supplied and approved before public activation; fail-closed behavior remains enforced).
+- **PO-4B.6-08 (Idempotency Replay Across Policy Rotation — Implemented Stage 4B.6 Review Fix):** Identical previously committed requests replay cleanly within the 48-hour retention window even after active privacy policy rotation, without altering original consent timestamp/version; new applications always require the active privacy policy.
 - Tidak ada secret atau data sensitif di repository.
