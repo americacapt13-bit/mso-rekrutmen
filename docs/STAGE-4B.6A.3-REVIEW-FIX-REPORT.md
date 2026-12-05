@@ -1,5 +1,10 @@
 # RMS — Stage 4B.6A.3 Implementation Review Fix Report (R01–R06)
 
+> [!IMPORTANT]
+> **SUPERSEDING FINAL TARGETED CORRECTION NOTICE (5 December 2026):**
+> Independent review of commit `f672cce76a20659004060765f6e6858b0787193f` accepted the production implementation corrections for `R01`, `R02`, `R03`, `R04`, and `R06`, and identified four remaining test/verification findings: `R05` (individual row-per-ID acceptance traceability completion), `R07` (disposable schema ownership guard for auxiliary raw schemas), `R08` (strict migration rollback fault assertion and full system-catalog rollback inventory), and `R09` (concurrent activation of different Privacy Policy drafts).
+> All four remaining findings have been resolved in the test/documentation-only Final Targeted Correction (zero production source, Prisma schema, or migration SQL modifications; migration SHA-256 remains byte-for-byte identical at `4707402e67e86427153a6e9ae8a04d22a4fda99cd4e85926857ebb5b29e36cf1`; total unique API tests increased from `398/398` to **`401/401`**). See **`docs/STAGE-4B.6A.3-FINAL-TARGETED-CORRECTION-REPORT.md`** as the authoritative final Stage 4B.6A.3 verification package.
+
 **Date:** 5 December 2026
 **Project:** Recruitment Management System (RMS)
 **Repository:** `americacapt13-bit/mso-rekrutmen`
