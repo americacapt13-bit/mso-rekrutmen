@@ -370,3 +370,16 @@ Wajib menguji:
 - Semua endpoint sensitif harus punya test negative (akses ditolak).
 - Frontend permission checks hanya untuk UX.
 - Default deny: jika permission tidak diketahui atau gagal dimuat, tolak akses.
+
+---
+
+## 13. Proposed Permission Addendum — Privacy Policy Management (5 December 2026 — Stage 4B.6A.2 Technical Design, Pending Implementation)
+
+*(Status: Proposed technical design — NOT yet seeded; coordinated with Stage 4B.6A.6 and Stage 3C.5.)*
+
+- **Proposed Canonical Permissions (`PO-4B.6A-06`, `PO-4B.6A-12`):**
+  - `privacy_policies.read` (Default: `super-admin`, `hr-manager`, `management`)
+  - `privacy_policies.manage` (Default: `hr-manager` only — create/edit/delete unpublished drafts)
+  - `privacy_policies.publish` (Default: `hr-manager` only — publish/activate drafts; separate from `.manage`; no implicit `super-admin` publication authority)
+  - `privacy_policies.read_consents` (Default: `hr-manager` only — restricted, potentially linkable consent metadata `{ applicationId, applicationNumber, privacyConsentAt, privacyPolicyVersion }` without implicit candidate PII access)
+- **Planned Menu (`Settings > Privacy Policy`):** `/settings/privacy-policy`, visibility gated by `privacy_policies.read` (UI navigation only; backend enforces all guards).

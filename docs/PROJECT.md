@@ -205,4 +205,17 @@ Sebuah modul dianggap selesai jika:
 - **PO-4B.6-04 (External Interviewers — Approved Business Direction, Pending Stage 4D Design):** Temporary restricted access via secure invitation link + email OTP without permanent RMS accounts, assignment-specific authorization, expiring/revocable sessions, audit trail, and no general dashboard/browsing/unrestricted CV export. Final technical design belongs to Stage 4D (email delivery coordinated with Stage 4F).
 - **PO-4B.6-05 / PO-4B.6-06 / PO-4B.6-07 (Dynamic Privacy Policy Management — Planned Stage 4B.6A):** Privacy policies will be managed via `Settings > Privacy Policy` (dashboard UI in Stage 5A; public consent UI in Stage 5B; backend/schema/API in new **Stage 4B.6A**). Proposed lifecycle `DRAFT → ACTIVE → ARCHIVED` with one active version, immutable published content, and audit trail. Planned initial version identifier is `1.0` (identifier only — actual legal content must be supplied and approved before public activation; fail-closed behavior remains enforced).
 - **PO-4B.6-08 (Idempotency Replay Across Policy Rotation — Implemented Stage 4B.6 Review Fix):** Identical previously committed requests replay cleanly within the 48-hour retention window even after active privacy policy rotation, without altering original consent timestamp/version; new applications always require the active privacy policy.
+- **Stage 4B.6A Approved Product Owner Decisions (5 December 2026 — PO-4B.6A-01 through PO-4B.6A-12, Technical Design Completed in Stage 4B.6A.2, Pending Implementation):**
+  - `PO-4B.6A-01`: Dedicated `apps/api/src/modules/privacy-policy` bounded context.
+  - `PO-4B.6A-02`: Manual numeric major/minor version entry (`1.0`, `1.1`, `2.0`) with advisory UI suggestion.
+  - `PO-4B.6A-03`: Restricted Markdown content format; raw HTML execution prohibited.
+  - `PO-4B.6A-04`: Audited deletion of unpublished drafts only; published/archived policies non-deletable.
+  - `PO-4B.6A-05`: Direct `ARCHIVED → ACTIVE` reactivation prohibited; clone to new draft version instead.
+  - `PO-4B.6A-06`: Centralized `hr-manager` manages & publishes via separate permissions (no dual-approval in MVP; no implicit `super-admin` business authority).
+  - `PO-4B.6A-07`: Preserve `privacy_policy_version` + `privacy_consent_at` and add relational `privacy_policy_id` FK.
+  - `PO-4B.6A-08`: Strategy B transactional locking coordinating publication and new submissions.
+  - `PO-4B.6A-09`: Public API exposes active policy only; historical versions are internal-only in MVP.
+  - `PO-4B.6A-10`: Database-backed provider replaces env provider with zero env fallback; empty table fails closed.
+  - `PO-4B.6A-11`: Automated retention/erasure deferred pending company legal retention rules.
+  - `PO-4B.6A-12`: Dedicated `privacy_policies.read_consents` permission for restricted consent metadata without implicit candidate PII access.
 - Tidak ada secret atau data sensitif di repository.

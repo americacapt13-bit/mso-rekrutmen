@@ -767,3 +767,14 @@ pnpm --filter @repo/api db:studio
 - **Canonical Format for New Applications:** `MSO-YYMMDD-XXXXX` (16 karakter, prefix tetap `MSO`, tanggal `YYMMDD` menggunakan zona waktu `Asia/Jakarta` / WIB UTC+7, dan 5 karakter acak kriptografis uppercase `A-Z0-9` tanpa modulo bias). Contoh: `MSO-261203-A7K2P`.
 - **Historical Compatibility:** Format terdahulu `APP-YYYYMMDD-XXXXX` tetap didukung untuk rehydration data historis tanpa penulisan ulang atau migrasi destruktif. Kolom `job_applications.application_number` (`VARCHAR(50) NOT NULL UNIQUE`) kompatibel penuh dengan kedua format tanpa perubahan skema.
 - **Database Timestamps:** Seluruh kolom timestamp PostgreSQL (`TIMESTAMPTZ(6)`) tetap mengikuti konvensi UTC.
+
+---
+
+## 9. Proposed Schema Addendum — Privacy Policy Management (5 December 2026 — Stage 4B.6A.2 Technical Design, Pending Migration)
+
+*(Status: Proposed technical design only — NOT yet migrated to `schema.prisma` or `mso_recruitment.public`; scheduled for Stage 4B.6A.3 after independent review & PO approval.)*
+
+- **`privacy_policies` (Proposed Table):** Single versioned table (`DRAFT`, `ACTIVE`, `ARCHIVED`) with `id UUID PK`, `version VARCHAR(20) UNIQUE`, `UNIQUE (id, version)`, `title VARCHAR(255)`, `content TEXT` (restricted Markdown, max 256 KiB), `content_format VARCHAR(20) DEFAULT 'MARKDOWN'`, `content_sha256 CHAR(64)`, `change_notes TEXT NULL`, `revision INT DEFAULT 1`, `created_by_id`/`updated_by_id`/`published_by_id` (`ON DELETE RESTRICT`), and UTC `TIMESTAMPTZ(6)` timestamps (`created_at`, `updated_at`, `published_at`, `archived_at`).
+- **Single Active Policy Invariant:** Partial unique index `uq_privacy_policies_single_active ON privacy_policies ((1)) WHERE status = 'ACTIVE'`.
+- **Published Policy Immutability Trigger:** `trg_protect_published_privacy_policy` (`BEFORE UPDATE OR DELETE`) blocking deletion of `ACTIVE`/`ARCHIVED` rows, blocking all edits to `ARCHIVED` rows, and permitting only `ACTIVE → ARCHIVED` (`status`, `archived_at`, `updated_at`) on `ACTIVE` rows.
+- **`job_applications` Consent Reference & Immutability (`PO-4B.6A-07`, `AR-03`, `AR-06`):** Additive nullable `privacy_policy_id UUID NULL` with composite `FOREIGN KEY (privacy_policy_id, privacy_policy_version) REFERENCES privacy_policies(id, version) ON DELETE RESTRICT ON UPDATE RESTRICT`, insert trigger rejecting `DRAFT` references, and `trg_protect_job_application_consent_immutability` (`BEFORE UPDATE`) blocking mutation of `privacy_policy_id`, `privacy_policy_version`, and `privacy_consent_at` while allowing ordinary pipeline updates.

@@ -1,5 +1,9 @@
 # RMS — Stage 4B.6A.1 Privacy Policy Management Audit & Requirement Analysis
 
+> [!NOTE]
+> **Superseding Clarification (5 December 2026 — Independent Review Observation AR-01):**
+> The Executive Summary below historically referenced "Strategy A" with row locking, whereas Section 16 and Section 31 recommended **Strategy B**. The Product Owner has explicitly approved **Strategy B (`PO-4B.6A-08`)**, and all authoritative concurrency locking semantics are now governed by [`docs/STAGE-4B.6A.2-PRIVACY-POLICY-MANAGEMENT-TECHNICAL-DESIGN.md`](./STAGE-4B.6A.2-PRIVACY-POLICY-MANAGEMENT-TECHNICAL-DESIGN.md) (§7, §24–§25).
+
 **Date:** 5 December 2026  
 **Project:** Recruitment Management System (RMS)  
 **Repository:** `americacapt13-bit/mso-rekrutmen`  

@@ -134,6 +134,7 @@ Dashboard terpusat untuk staf dan manajemen perusahaan dengan fokus pada produkt
    - Business Audit Trail (`/settings/audit-logs`): Jejak rekaman seluruh aktivitas bisnis dan perubahan data operasional rekrutmen.
    - Security Event Trail (`/settings/security-logs`): Rekaman log peristiwa keamanan (rotasi refresh token, token reuse detection, login failures, session revocations).
    - System Settings (`/settings/general`): Konfigurasi umum aplikasi rekrutmen.
+   - Privacy Policy Management (`/settings/privacy-policy`) *(Planned Stage 5A; Backend Stage 4B.6A)*: Pengelolaan draft, preview Markdown aman, publikasi versi aktif tunggal, riwayat versi immutable, dan ringkasan metadata persetujuan terbatas (gated oleh `privacy_policies.*`).
 
 ### C. Post-MVP — Candidate Portal Pages (Rencana Pengembangan Masa Depan)
 
