@@ -41,6 +41,9 @@ model User {
   businessAuditLogs    BusinessAuditLog[]        @relation("BusinessAuditActor")
   securityEventLogs    SecurityEventLog[]        @relation("SecurityEventUser")
   sessions             UserSession[]             @relation("UserSessions")
+  createdPrivacyPolicies   PrivacyPolicy[]       @relation("PrivacyPolicyCreator")
+  updatedPrivacyPolicies   PrivacyPolicy[]       @relation("PrivacyPolicyEditor")
+  publishedPrivacyPolicies PrivacyPolicy[]       @relation("PrivacyPolicyPublisher")
 
   @@index([status])
   @@map("users")
@@ -129,6 +132,7 @@ model JobApplication {
   rejectionReason        String?  @map("rejection_reason") @db.Text
   withdrawnReason        String?  @map("withdrawn_reason") @db.Text
   privacyConsentAt       DateTime @map("privacy_consent_at") @db.Timestamptz(6)
+  privacyPolicyId        String?  @map("privacy_policy_id") @db.Uuid
   privacyPolicyVersion   String   @map("privacy_policy_version") @db.VarChar(20)
   createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt              DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -136,6 +140,7 @@ model JobApplication {
   vacancy           JobVacancy                @relation(fields: [vacancyId], references: [id], onDelete: Restrict)
   candidate         CandidateProfile          @relation(fields: [candidateId], references: [id], onDelete: Restrict)
   assignedRecruiter User?                     @relation("AssignedRecruiter", fields: [assignedRecruiterId], references: [id], onDelete: SetNull)
+  privacyPolicy     PrivacyPolicy?            @relation("ApplicationPrivacyPolicy", fields: [privacyPolicyId, privacyPolicyVersion], references: [id, version], onDelete: Restrict, onUpdate: Restrict, map: "job_applications_privacy_policy_fkey")
   stageHistories    ApplicationStageHistory[]
   interviews        Interview[]
   documents         CandidateDocument[]
@@ -145,6 +150,7 @@ model JobApplication {
   @@index([status])
   @@index([vacancyId, status], map: "job_applications_pipeline_idx")
   @@index([assignedRecruiterId])
+  @@index([privacyPolicyId, privacyConsentAt(sort: Desc), id(sort: Desc)], map: "job_applications_privacy_policy_id_consent_idx")
   @@map("job_applications")
 }
 
@@ -432,4 +438,32 @@ model EmailOutbox {
   @@index([status, nextRetryAt, leaseExpiresAt, createdAt], map: "email_outbox_claim_idx")
   @@index([leaseToken], map: "email_outbox_lease_token_idx")
   @@map("email_outbox")
+}
+
+model PrivacyPolicy {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  version       String    @unique(map: "uq_privacy_policies_version") @db.VarChar(20)
+  title         String    @db.VarChar(255)
+  content       String    @db.Text
+  contentFormat String    @default("MARKDOWN") @map("content_format") @db.VarChar(20)
+  contentSha256 String    @map("content_sha256") @db.Char(64)
+  status        String    @default("DRAFT") @db.VarChar(20)
+  changeNotes   String?   @map("change_notes") @db.Text
+  revision      Int       @default(1)
+  createdById   String    @map("created_by_id") @db.Uuid
+  updatedById   String?   @map("updated_by_id") @db.Uuid
+  publishedById String?   @map("published_by_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  publishedAt   DateTime? @map("published_at") @db.Timestamptz(6)
+  archivedAt    DateTime? @map("archived_at") @db.Timestamptz(6)
+
+  createdBy    User             @relation("PrivacyPolicyCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  updatedBy    User?            @relation("PrivacyPolicyEditor", fields: [updatedById], references: [id], onDelete: Restrict)
+  publishedBy  User?            @relation("PrivacyPolicyPublisher", fields: [publishedById], references: [id], onDelete: Restrict)
+  applications JobApplication[] @relation("ApplicationPrivacyPolicy")
+
+  @@unique([id, version], map: "uq_privacy_policies_id_version")
+  @@index([status, publishedAt(sort: Desc), createdAt(sort: Desc), id(sort: Desc)], map: "privacy_policies_status_order_idx")
+  @@map("privacy_policies")
 }

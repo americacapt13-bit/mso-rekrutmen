@@ -292,10 +292,11 @@ Terdapat **8 SQL migrations** yang membentuk **16 model** (`schema.prisma`):
 - **Stage 4B.4 (Prisma Repository Adapters):** **APPROVED & CLOSED** by Product Owner (commits `0a3ce970b3f74cd9d9d9fc5fdebc2f7936b952eb` and `732e01e101cc653db035aa00b83a3f0c68c9a258`).
 - **Stage 4B.5 (Private Local Storage, Request Fingerprint & Application Number):** **APPROVED & CLOSED** by Product Owner (accepted baseline commit `fb1d8309e22319bff2aa8654d14783e85aa97a30`; all findings `R-01` through `R-09` resolved and verified under Node.js `v24.22.2`).
 - **Stage 4B.6 (Application Use Cases & Final Targeted Correction — `SubmitPublicApplication`, `ListCandidates`, `GetCandidateDetail`):** **APPROVED & CLOSED** by Product Owner (accepted baseline commit `bd8eff3b919b2c09ac8531bb18b1ada8a8027bf7`; previous review-fix baseline `7182d51f01e65dca6d5483538c6c0ba12454cce8`; reported final verification: 384 unique automated tests = 346 non-DB + 38 PostgreSQL across 123 suites, 10 applied migrations, zero unauthorized dependency/migration changes; two non-blocking test-strengthening observations preserved for future stages: specific expected blocking/waiting backend PID assertions and injected unrelated DB unique-violation testing).
-- **Stage 4B.6A (Privacy Policy Management — `PO-4B.6-05`, `PO-4B.6-06`, `PO-4B.6-07`, `PO-4B.6A-01..12`):** **IN PROGRESS** (`1 of 7` substages approved & closed = **~14.3%**):
-  - **Stage 4B.6A.1 (Audit & Requirement Analysis):** **APPROVED & CLOSED** (`76a413e749cd08a9d651cf762116eecd5ee95ea1`; all 12 PO decisions approved).
-  - **Stage 4B.6A.2 (Technical Design):** **TECHNICAL DESIGN REVIEW FIX COMPLETED — WAITING FOR INDEPENDENT REVIEW & PRODUCT OWNER APPROVAL** (`docs/STAGE-4B.6A.2-PRIVACY-POLICY-MANAGEMENT-TECHNICAL-DESIGN.md`, `docs/STAGE-4B.6A.2-TECHNICAL-DESIGN-REVIEW-FIX-REPORT.md`; `TD-01`..`TD-06` design resolved; `OD-01`..`OD-06` approved).
-  - Pending substages: `4B.6A.3` (Domain, Ports & Migration) → `4B.6A.4` (Persistence Adapters) → `4B.6A.5` (Use Cases & Provider Integration) → `4B.6A.6` (HTTP API, RBAC & Audit) → `4B.6A.7` (PostgreSQL Integration & HTTP E2E).
+- **Stage 4B.6A (Privacy Policy Management — `PO-4B.6-05`, `PO-4B.6-06`, `PO-4B.6-07`, `PO-4B.6A-01..12`, `OD-01..06`):** **IN PROGRESS** (`2 of 7` substages approved & closed = **~28.6%**):
+  - **Stage 4B.6A.1 (Audit & Requirement Analysis):** **APPROVED & CLOSED** (`76a413e749cd08a9d651cf762116eecd5ee95ea1`).
+  - **Stage 4B.6A.2 (Technical Design):** **APPROVED & CLOSED WITH MANDATORY IMPLEMENTATION CONDITIONS** (`eeea2b30dddbf7f188e32b5a4c430e18beb859bc`; carried-forward conditions: `TD-07`, `TD-08`, `TD-09`).
+  - **Stage 4B.6A.3 (Domain, Ports & Phase A Database Migration):** **IMPLEMENTATION COMPLETED — WAITING FOR INDEPENDENT REVIEW & DATABASE MIGRATION EXECUTION APPROVAL** (`docs/STAGE-4B.6A.3-IMPLEMENTATION-REPORT.md`; `395/395` unique API tests green; Phase A migration verified in disposable PostgreSQL schemas; primary dev DB `mso_recruitment.public` untouched at `10` applied migrations).
+  - Pending substages: `4B.6A.4` (Persistence Adapters) → `4B.6A.5` (Use Cases & Provider Cutover) → `4B.6A.6` (HTTP API, RBAC & Audit) → `4B.6A.7` (PostgreSQL Integration & HTTP E2E).
   - **Updated Stage 4B Official Roadmap (5 December 2026 — PO-4B.6-06):**
 
 | Stage | Scope | Status |
@@ -306,7 +307,7 @@ Terdapat **8 SQL migrations** yang membentuk **16 model** (`schema.prisma`):
 | 4B.4 | Persistence Adapters | APPROVED & CLOSED |
 | 4B.5 | Private Storage, Fingerprint and Application Number | APPROVED & CLOSED |
 | 4B.6 | Application Use Cases and Final Targeted Correction (`bd8eff3b919b2c09ac8531bb18b1ada8a8027bf7`) | APPROVED & CLOSED |
-| 4B.6A | Privacy Policy Management (`4B.6A.1` CLOSED @ `76a413e7...`; Current: `4B.6A.2` Technical Design) | IN PROGRESS (1/7 = ~14.3% closed; 4B.6A.2 WAITING FOR REVIEW & PO APPROVAL) |
+| 4B.6A | Privacy Policy Management (`4B.6A.1` & `4B.6A.2` CLOSED; Current: `4B.6A.3` Domain, Ports & Phase A Migration) | IN PROGRESS (2/7 = ~28.6% closed; 4B.6A.3 WAITING FOR REVIEW & MIGRATION APPROVAL) |
 | 4B.7 | Public Application HTTP and Multipart (gated by `multer >=2.5.0` remediation) | PENDING |
 | 4B.8 | PostgreSQL HTTP E2E | PENDING |
 

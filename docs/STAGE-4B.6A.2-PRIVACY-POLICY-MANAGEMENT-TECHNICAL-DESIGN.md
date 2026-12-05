@@ -1,5 +1,9 @@
 # RMS — Stage 4B.6A.2 Privacy Policy Management Technical Design
 
+> [!NOTE]
+> **Closure & Implementation Note (5 December 2026):**
+> Stage 4B.6A.2 was **APPROVED & CLOSED WITH MANDATORY IMPLEMENTATION CONDITIONS** (`eeea2b30dddbf7f188e32b5a4c430e18beb859bc`; carrying forward `TD-07`, `TD-08`, and `TD-09`). Stage 4B.6A.3 (Domain, Ports & Phase A Migration) has been implemented and verified in disposable PostgreSQL schemas (`docs/STAGE-4B.6A.3-IMPLEMENTATION-REPORT.md`), pending independent review and primary database migration approval.
+
 **Date:** 5 December 2026 (Review Fix Revision — Resolving `TD-01` through `TD-06` & Incorporating Approved `OD-01` through `OD-06`)
 **Project:** Recruitment Management System (RMS)
 **Repository:** `americacapt13-bit/mso-rekrutmen`

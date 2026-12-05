@@ -43,6 +43,7 @@ export interface JobApplicationProps {
   candidatePhoneSnapshot?: string | null;
   coverLetter?: string | null;
   privacyConsentAt?: Date | null;
+  privacyPolicyId?: string | null;
   privacyPolicyVersion?: string | null;
   submissionMetadata?: JobApplicationSubmissionMetadata;
   stageHistories?: ApplicationStageHistory[];
@@ -223,6 +224,7 @@ export class JobApplication {
   private readonly _candidatePhoneSnapshot: string | null;
   private readonly _coverLetter: string | null;
   private readonly _privacyConsentAt: Date | null;
+  private readonly _privacyPolicyId: string | null;
   private readonly _privacyPolicyVersion: string | null;
   private _stageHistories: ApplicationStageHistory[];
   private readonly _createdAt: Date;
@@ -258,6 +260,7 @@ export class JobApplication {
       props.privacyConsentAt !== undefined
         ? (props.privacyConsentAt ?? null)
         : (meta?.privacyConsentAt ?? null);
+    this._privacyPolicyId = props.privacyPolicyId ?? null;
     this._privacyPolicyVersion =
       props.privacyPolicyVersion !== undefined
         ? (props.privacyPolicyVersion ?? null)
@@ -282,6 +285,7 @@ export class JobApplication {
     candidatePhoneSnapshot?: string | null;
     coverLetter?: string | null;
     privacyConsentAt: Date;
+    privacyPolicyId?: string | null;
     privacyPolicyVersion: string;
     submittedAt?: Date;
   }): JobApplication {
@@ -320,6 +324,7 @@ export class JobApplication {
       candidatePhoneSnapshot: validated.candidatePhoneSnapshot,
       coverLetter: validated.coverLetter,
       privacyConsentAt: validated.privacyConsentAt,
+      privacyPolicyId: params.privacyPolicyId ?? null,
       privacyPolicyVersion: validated.privacyPolicyVersion,
       stageHistories: [initialHistory],
       createdAt: now,
@@ -434,6 +439,10 @@ export class JobApplication {
 
   public get privacyConsentAt(): Date | null {
     return this._privacyConsentAt;
+  }
+
+  public get privacyPolicyId(): string | null {
+    return this._privacyPolicyId;
   }
 
   public get privacyPolicyVersion(): string | null {

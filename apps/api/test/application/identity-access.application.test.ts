@@ -968,6 +968,10 @@ describe('Identity & Access Application Use Cases — Stage 2.1', () => {
       'apps/api/src/modules/application/application/dtos/submit-public-application.dtos.ts',
       'apps/api/src/modules/application/application/ports/public-application.ports.ts',
       'apps/api/src/modules/application/application/use-cases/submit-public-application.use-case.ts',
+      // Stage 4B.6A.3 — Privacy Policy Application DTOs & Ports
+      'apps/api/src/modules/privacy-policy/application/index.ts',
+      'apps/api/src/modules/privacy-policy/application/dtos/privacy-policy.dtos.ts',
+      'apps/api/src/modules/privacy-policy/application/ports/privacy-policy.ports.ts',
     ];
 
     const files: string[] = [];

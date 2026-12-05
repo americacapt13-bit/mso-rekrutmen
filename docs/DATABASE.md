@@ -770,9 +770,9 @@ pnpm --filter @repo/api db:studio
 
 ---
 
-## 9. Proposed Schema Addendum — Privacy Policy Management (5 December 2026 — Stage 4B.6A.2 Technical Design, Pending Migration)
+## 9. Privacy Policy Management Schema — Phase A Defined & Verified in Disposable PostgreSQL (5 December 2026 — Stage 4B.6A.3, Pending Deployment to Primary Dev DB)
 
-*(Status: Proposed technical design only — NOT yet migrated to `schema.prisma` or `mso_recruitment.public`; scheduled for Stage 4B.6A.3 after independent review & PO approval.)*
+*(Status: Defined in `apps/api/prisma/schema.prisma` and Phase A migration `apps/api/prisma/migrations/20261205195800_add_privacy_policy_management_phase_a/migration.sql`; verified in disposable PostgreSQL schemas; **NOT yet applied to primary development database `mso_recruitment.public`** pending separate Product Owner migration execution approval.)*
 
 - **`privacy_policies` (Proposed Table):** Single versioned table (`DRAFT`, `ACTIVE`, `ARCHIVED`) with `id UUID PK`, `version VARCHAR(20) UNIQUE`, `UNIQUE (id, version)`, `title VARCHAR(255)`, `content TEXT` (restricted Markdown, max 256 KiB), `content_format VARCHAR(20) DEFAULT 'MARKDOWN'`, `content_sha256 CHAR(64)`, `change_notes TEXT NULL`, `revision INT DEFAULT 1`, `created_by_id`/`updated_by_id`/`published_by_id` (`ON DELETE RESTRICT`), and UTC `TIMESTAMPTZ(6)` timestamps (`created_at`, `updated_at`, `published_at`, `archived_at`).
 - **Single Active Policy Invariant:** Partial unique index `uq_privacy_policies_single_active ON privacy_policies ((1)) WHERE status = 'ACTIVE'`.

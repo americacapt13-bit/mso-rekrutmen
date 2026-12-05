@@ -39,6 +39,7 @@ interface RawJobApplicationRow {
   readonly rejectionReason: string | null;
   readonly withdrawnReason: string | null;
   readonly privacyConsentAt: Date;
+  readonly privacyPolicyId: string | null;
   readonly privacyPolicyVersion: string;
   readonly createdAt: Date;
   readonly updatedAt: Date;
@@ -141,6 +142,7 @@ export class PrismaJobApplicationRepository implements IJobApplicationRepository
             rejection_reason AS "rejectionReason",
             withdrawn_reason AS "withdrawnReason",
             privacy_consent_at AS "privacyConsentAt",
+            privacy_policy_id AS "privacyPolicyId",
             privacy_policy_version AS "privacyPolicyVersion",
             created_at AS "createdAt",
             updated_at AS "updatedAt"
@@ -231,6 +233,7 @@ export class PrismaJobApplicationRepository implements IJobApplicationRepository
             rejectionReason: application.rejectionReason,
             withdrawnReason: application.withdrawnReason,
             privacyConsentAt: application.privacyConsentAt!,
+            privacyPolicyId: application.privacyPolicyId,
             privacyPolicyVersion: application.privacyPolicyVersion!,
             createdAt: application.createdAt,
             updatedAt: application.updatedAt,
@@ -387,6 +390,7 @@ export class PrismaJobApplicationRepository implements IJobApplicationRepository
       candidatePhoneSnapshot: row.candidatePhoneSnapshot,
       coverLetter: row.coverLetter,
       privacyConsentAt: row.privacyConsentAt,
+      privacyPolicyId: row.privacyPolicyId ?? null,
       privacyPolicyVersion: row.privacyPolicyVersion,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
