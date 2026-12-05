@@ -544,7 +544,7 @@ describe('Stage 4B.4 — Prisma Repository Adapters PostgreSQL Integration & Con
         },
       });
 
-      // Summary projection scoped to recruiterUserId (PO-4B.6-03 / R-01: counts ONLY recruiter's assigned applications)
+      // Summary projection scoped to recruiterUserId (PO-4B.6-02 / R-01: counts ONLY recruiter's assigned applications)
       const scopedSummaries = await candidateRepoA.findPaginatedSummaries({
         skip: 0,
         take: 10,

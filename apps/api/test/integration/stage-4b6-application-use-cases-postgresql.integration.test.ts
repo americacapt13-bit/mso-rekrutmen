@@ -1068,4 +1068,510 @@ describe('Stage 4B.6 — Application Use Cases PostgreSQL Integration & Concurre
       null,
     );
   });
+
+  it('should enforce concurrent same-key different-fingerprint conflict with pg_blocking_pids and losing quarantine file cleanup (R-09 §10)', async () => {
+    const vac = await seedOpenVacancy();
+    const sharedKey = `idem-conflict-conc-${randomUUID()}`;
+    const cmdA = makeCommand(vac.slug, {
+      idempotencyKey: sharedKey,
+      candidateName: 'Alice Concurrent Winner',
+      candidateEmail: `alice.conc.${randomUUID().slice(0, 8)}@example.com`,
+      coverLetter: 'Original payload A',
+    });
+    const cmdB = makeCommand(vac.slug, {
+      idempotencyKey: sharedKey,
+      candidateName: 'Bob Concurrent Conflict',
+      candidateEmail: `bob.conc.${randomUUID().slice(0, 8)}@example.com`,
+      coverLetter: 'Mutated payload B',
+    });
+
+    const claimEntered = createDeferred<void>();
+    const allowCommit = createDeferred<void>();
+    const realAuditA = new PrismaBusinessAuditLogRepository(prismaA);
+    const savedKeysA: string[] = [];
+    const savedKeysB: string[] = [];
+    const realStorageA = makeStorageAdapter();
+    const realStorageB = makeStorageAdapter();
+
+    const useCaseA = buildSubmitUseCase(prismaA, {
+      fileStorage: {
+        saveToQuarantine: async (input) => {
+          const res = await realStorageA.saveToQuarantine(input);
+          savedKeysA.push(res.storageKey);
+          return res;
+        },
+        moveToClean: (k) => realStorageA.moveToClean(k),
+        deleteFile: (k) => realStorageA.deleteFile(k),
+      },
+      auditRepo: {
+        append: async (entry, tx) => {
+          await realAuditA.append(entry, tx);
+          claimEntered.resolve();
+          await allowCommit.promise;
+        },
+      },
+    });
+
+    const useCaseB = buildSubmitUseCase(prismaB, {
+      fileStorage: {
+        saveToQuarantine: async (input) => {
+          const res = await realStorageB.saveToQuarantine(input);
+          savedKeysB.push(res.storageKey);
+          return res;
+        },
+        moveToClean: (k) => realStorageB.moveToClean(k),
+        deleteFile: (k) => realStorageB.deleteFile(k),
+      },
+    });
+
+    const promiseA = useCaseA.execute(cmdA);
+    await withTimeout(claimEntered.promise, 5_000, 'Request A claim/audit gate');
+
+    const promiseB = useCaseB.execute(cmdB);
+    const blocking = await waitForBlockingPids(prismaA, 120, 25);
+    assert.ok(
+      blocking.length > 0,
+      'Expected Request B to block on Request A idempotency row lock in PostgreSQL (pg_blocking_pids)',
+    );
+
+    allowCommit.resolve();
+    const [resA, resB] = await Promise.allSettled([promiseA, promiseB]);
+    assert.strictEqual(resA.status, 'fulfilled');
+    assert.strictEqual(resA.value.replayed, false);
+    assert.strictEqual(resB.status, 'rejected');
+    assert.ok(
+      resB.reason instanceof IdempotencyPayloadConflictException,
+      `Expected IdempotencyPayloadConflictException, got: ${String(resB.reason)}`,
+    );
+
+    const appId = resA.value.response.applicationId;
+    const candId = resA.value.response.candidateId;
+    assert.strictEqual(
+      await prismaA.jobApplication.count({ where: { vacancyId: vac.id } }),
+      1,
+    );
+    assert.strictEqual(
+      await prismaA.candidateProfile.count({
+        where: {
+          email: {
+            in: [
+              cmdA.candidateEmail.trim().toLowerCase(),
+              cmdB.candidateEmail.trim().toLowerCase(),
+            ],
+          },
+        },
+      }),
+      1,
+    );
+    assert.strictEqual(
+      await prismaA.candidateDocument.count({ where: { applicationId: appId } }),
+      1,
+    );
+    assert.strictEqual(
+      await prismaA.applicationStageHistory.count({ where: { applicationId: appId } }),
+      1,
+    );
+    assert.strictEqual(
+      await prismaA.businessAuditLog.count({ where: { resourceId: appId } }),
+      1,
+    );
+    assert.strictEqual(
+      await prismaA.emailOutbox.count({
+        where: { recipient: cmdA.candidateEmail.trim().toLowerCase() },
+      }),
+      1,
+    );
+    const idemRows = await prismaA.idempotencyRecord.findMany({
+      where: { scope: 'public_application_submit', idempotencyKey: sharedKey },
+    });
+    assert.strictEqual(idemRows.length, 1);
+    assert.strictEqual(idemRows[0]!.status, 'COMPLETED');
+    assert.strictEqual(candId, resA.value.response.candidateId);
+
+    // Winning file intact, losing quarantine file compensated
+    assert.strictEqual(savedKeysA.length, 1);
+    assert.strictEqual(savedKeysB.length, 1);
+    await assert.doesNotReject(() =>
+      fs.stat(path.join(tempStorageRoot, ...savedKeysA[0]!.split('/'))),
+    );
+    await assert.rejects(() =>
+      fs.stat(path.join(tempStorageRoot, ...savedKeysB[0]!.split('/'))),
+    );
+  });
+
+  it('should allow waiting same-key request to acquire new claim and succeed after first claim rolls back with full compensation (R-09 §11)', async () => {
+    const vac = await seedOpenVacancy();
+    const sharedKey = `idem-rollback-wait-${randomUUID()}`;
+    const sharedCmd = makeCommand(vac.slug, {
+      idempotencyKey: sharedKey,
+      candidateEmail: `waiter.rb.${randomUUID().slice(0, 8)}@example.com`,
+    });
+
+    const claimEntered = createDeferred<void>();
+    const triggerRollback = createDeferred<void>();
+    const realAuditA = new PrismaBusinessAuditLogRepository(prismaA);
+    const savedKeysA: string[] = [];
+    const savedKeysB: string[] = [];
+    const realStorageA = makeStorageAdapter();
+    const realStorageB = makeStorageAdapter();
+
+    const useCaseA = buildSubmitUseCase(prismaA, {
+      fileStorage: {
+        saveToQuarantine: async (input) => {
+          const res = await realStorageA.saveToQuarantine(input);
+          savedKeysA.push(res.storageKey);
+          return res;
+        },
+        moveToClean: (k) => realStorageA.moveToClean(k),
+        deleteFile: (k) => realStorageA.deleteFile(k),
+      },
+      auditRepo: {
+        append: async (entry, tx) => {
+          await realAuditA.append(entry, tx);
+          claimEntered.resolve();
+          await triggerRollback.promise;
+          throw new Error('CONTROLLED_FIRST_CLAIM_FAILURE');
+        },
+      },
+    });
+
+    const useCaseB = buildSubmitUseCase(prismaB, {
+      fileStorage: {
+        saveToQuarantine: async (input) => {
+          const res = await realStorageB.saveToQuarantine(input);
+          savedKeysB.push(res.storageKey);
+          return res;
+        },
+        moveToClean: (k) => realStorageB.moveToClean(k),
+        deleteFile: (k) => realStorageB.deleteFile(k),
+      },
+    });
+
+    const promiseA = useCaseA.execute(sharedCmd);
+    await withTimeout(claimEntered.promise, 5_000, 'Request A entered tx');
+
+    const promiseB = useCaseB.execute(sharedCmd);
+    const blocking = await waitForBlockingPids(prismaA, 120, 25);
+    assert.ok(
+      blocking.length > 0,
+      'Expected Request B to wait on Request A uncommitted idempotency claim (pg_blocking_pids)',
+    );
+
+    triggerRollback.resolve();
+    const [resA, resB] = await Promise.allSettled([promiseA, promiseB]);
+    assert.strictEqual(resA.status, 'rejected');
+    assert.ok(
+      resA.reason instanceof Error &&
+        resA.reason.message === 'CONTROLLED_FIRST_CLAIM_FAILURE',
+    );
+    assert.strictEqual(resB.status, 'fulfilled');
+    assert.strictEqual(resB.value.replayed, false);
+
+    const appId = resB.value.response.applicationId;
+    assert.strictEqual(
+      await prismaA.jobApplication.count({ where: { vacancyId: vac.id } }),
+      1,
+    );
+    assert.strictEqual(
+      await prismaA.candidateDocument.count({ where: { applicationId: appId } }),
+      1,
+    );
+    assert.strictEqual(
+      await prismaA.applicationStageHistory.count({ where: { applicationId: appId } }),
+      1,
+    );
+    assert.strictEqual(
+      await prismaA.businessAuditLog.count({ where: { resourceId: appId } }),
+      1,
+    );
+    assert.strictEqual(
+      await prismaA.emailOutbox.count({
+        where: { recipient: sharedCmd.candidateEmail.trim().toLowerCase() },
+      }),
+      1,
+    );
+    const idemRows = await prismaA.idempotencyRecord.findMany({
+      where: { scope: 'public_application_submit', idempotencyKey: sharedKey },
+    });
+    assert.strictEqual(idemRows.length, 1);
+    assert.strictEqual(idemRows[0]!.status, 'COMPLETED');
+    assert.strictEqual(
+      await prismaA.idempotencyRecord.count({
+        where: { scope: 'public_application_submit', status: 'PROCESSING' },
+      }),
+      0,
+    );
+
+    // Request A file compensated; Request B file intact and linked to committed document
+    assert.strictEqual(savedKeysA.length, 1);
+    assert.strictEqual(savedKeysB.length, 1);
+    await assert.rejects(() =>
+      fs.stat(path.join(tempStorageRoot, ...savedKeysA[0]!.split('/'))),
+    );
+    await assert.doesNotReject(() =>
+      fs.stat(path.join(tempStorageRoot, ...savedKeysB[0]!.split('/'))),
+    );
+    const doc = await prismaA.candidateDocument.findFirst({
+      where: { applicationId: appId },
+    });
+    assert.strictEqual(doc?.storageKey, savedKeysB[0]);
+  });
+
+  it('should exhaust MAX_APPLICATION_NUMBER_ATTEMPTS=5 across fresh transactions on real PostgreSQL without retrying unrelated unique violations (R-09 §12)', async () => {
+    const vac = await seedOpenVacancy();
+    const realStorage = makeStorageAdapter();
+
+    // Seed an existing committed application whose applicationNumber we will collide against
+    const seedCmd = makeCommand(vac.slug, {
+      candidateEmail: `seed.collision.${randomUUID().slice(0, 8)}@example.com`,
+    });
+    const seedResult = await buildSubmitUseCase(prismaA).execute(seedCmd);
+    const existingAppNum = seedResult.response.applicationNumber;
+    const seedDoc = await prismaA.candidateDocument.findFirstOrThrow({
+      where: { applicationId: seedResult.response.applicationId },
+    });
+    await assert.doesNotReject(() =>
+      fs.stat(path.join(tempStorageRoot, ...seedDoc.storageKey.split('/'))),
+    );
+
+    // Exhaust all 5 attempts with always-colliding applicationNumber
+    let generateCalls = 0;
+    let txCalls = 0;
+    const savedExhaustKeys: string[] = [];
+    const realUow = new PrismaUnitOfWork(prismaA);
+    const exhaustCmd = makeCommand(vac.slug, {
+      candidateEmail: `exhaust.${randomUUID().slice(0, 8)}@example.com`,
+    });
+
+    await assert.rejects(
+      () =>
+        buildSubmitUseCase(prismaA, {
+          unitOfWork: {
+            execute: async (work) => {
+              txCalls += 1;
+              return realUow.execute(work);
+            },
+            acquireAdvisoryLock: (k1, k2, tx) =>
+              realUow.acquireAdvisoryLock(k1, k2, tx),
+          },
+          applicationNumberGenerator: {
+            generate: () => {
+              generateCalls += 1;
+              return ApplicationNumber.create(existingAppNum);
+            },
+          },
+          fileStorage: {
+            saveToQuarantine: async (input) => {
+              const res = await realStorage.saveToQuarantine(input);
+              savedExhaustKeys.push(res.storageKey);
+              return res;
+            },
+            moveToClean: (k) => realStorage.moveToClean(k),
+            deleteFile: (k) => realStorage.deleteFile(k),
+          },
+        }).execute(exhaustCmd),
+      (err: unknown) =>
+        err instanceof ApplicationNumberGenerationExhaustedException,
+    );
+
+    // Exactly 5 attempts across 5 fresh transactions; no 6th attempt
+    assert.strictEqual(generateCalls, 5);
+    assert.strictEqual(txCalls, 5);
+
+    // Zero new records committed; pre-existing collision record & file untouched
+    assert.strictEqual(
+      await prismaA.jobApplication.count({ where: { vacancyId: vac.id } }),
+      1,
+    );
+    assert.strictEqual(
+      await prismaA.candidateProfile.findUnique({
+        where: { email: exhaustCmd.candidateEmail.trim().toLowerCase() },
+      }),
+      null,
+    );
+    assert.strictEqual(
+      await prismaA.idempotencyRecord.findUnique({
+        where: {
+          scope_idempotencyKey: {
+            scope: 'public_application_submit',
+            idempotencyKey: exhaustCmd.idempotencyKey,
+          },
+        },
+      }),
+      null,
+    );
+    assert.strictEqual(savedExhaustKeys.length, 1);
+    await assert.rejects(() =>
+      fs.stat(path.join(tempStorageRoot, ...savedExhaustKeys[0]!.split('/'))),
+    );
+    await assert.doesNotReject(() =>
+      fs.stat(path.join(tempStorageRoot, ...seedDoc.storageKey.split('/'))),
+    );
+
+    // Unrelated unique violation (active application for same candidate+vacancy) MUST NOT be retried
+    let unrelatedTxCalls = 0;
+    const dupActiveCmd = makeCommand(vac.slug, {
+      candidateEmail: seedCmd.candidateEmail,
+    });
+    await assert.rejects(
+      () =>
+        buildSubmitUseCase(prismaA, {
+          unitOfWork: {
+            execute: async (work) => {
+              unrelatedTxCalls += 1;
+              return realUow.execute(work);
+            },
+            acquireAdvisoryLock: (k1, k2, tx) =>
+              realUow.acquireAdvisoryLock(k1, k2, tx),
+          },
+        }).execute(dupActiveCmd),
+      (err: unknown) => err instanceof ApplicationAlreadyActiveException,
+    );
+    assert.strictEqual(unrelatedTxCalls, 1);
+  });
+
+  it('should verify single-SQL snapshot coherence and concurrent recruiter reassignment authorization in GetCandidateDetailUseCase (R-09 §13)', async () => {
+    const recAId = randomUUID();
+    const recBId = randomUUID();
+    const hrId = randomUUID();
+    await prismaA.user.createMany({
+      data: [
+        {
+          id: recAId,
+          email: `reca.conc.${recAId.slice(0, 6)}@stage4b6.local`,
+          username: `reca_${recAId.slice(0, 6)}`,
+          name: 'Recruiter A Conc',
+          status: UserStatus.ACTIVE,
+        },
+        {
+          id: recBId,
+          email: `recb.conc.${recBId.slice(0, 6)}@stage4b6.local`,
+          username: `recb_${recBId.slice(0, 6)}`,
+          name: 'Recruiter B Conc',
+          status: UserStatus.ACTIVE,
+        },
+        {
+          id: hrId,
+          email: `hr.conc.${hrId.slice(0, 6)}@stage4b6.local`,
+          username: `hr_${hrId.slice(0, 6)}`,
+          name: 'HR Manager Conc',
+          status: UserStatus.ACTIVE,
+        },
+      ],
+    });
+
+    const vac1 = await seedOpenVacancy();
+    const vac2 = await seedOpenVacancy();
+    const email = `cand.reassign.conc.${randomUUID().slice(0, 8)}@example.com`;
+    const sub1 = await buildSubmitUseCase(prismaA).execute(
+      makeCommand(vac1.slug, { candidateEmail: email }),
+    );
+    const sub2 = await buildSubmitUseCase(prismaA).execute(
+      makeCommand(vac2.slug, { candidateEmail: email }),
+    );
+    const candidateId = sub1.response.candidateId;
+    assert.strictEqual(sub2.response.candidateId, candidateId);
+
+    // Initial state: both applications assigned to Recruiter A (Recruiter B has 0)
+    await prismaA.jobApplication.updateMany({
+      where: { candidateId },
+      data: { assignedRecruiterId: recAId },
+    });
+
+    // Instrument a dedicated PrismaClient to verify findScopedDetailById executes as ONE single SQL statement
+    const observedSql: string[] = [];
+    const instrumentedPrisma = new PrismaClient({
+      datasources: { db: { url: disposable.databaseUrl } },
+      log: [{ emit: 'event', level: 'query' }],
+    });
+    instrumentedPrisma.$on('query', (event) => {
+      observedSql.push(event.query);
+    });
+    await instrumentedPrisma.$connect();
+
+    try {
+      const repoInstrumented = new PrismaCandidateRepository(
+        instrumentedPrisma as unknown as PrismaService,
+      );
+      const getDetail = new GetCandidateDetailUseCase(repoInstrumented);
+
+      const recAActor: ActorContext = {
+        userId: recAId,
+        sessionId: randomUUID(),
+        activeRoles: ['recruiter'],
+        effectivePermissions: ['candidates.read', 'candidates.read_pii'],
+      };
+      const recBActor: ActorContext = {
+        userId: recBId,
+        sessionId: randomUUID(),
+        activeRoles: ['recruiter'],
+        effectivePermissions: ['candidates.read', 'candidates.read_pii'],
+      };
+      const hrActor: ActorContext = {
+        userId: hrId,
+        sessionId: randomUUID(),
+        activeRoles: ['hr-manager'],
+        effectivePermissions: ['candidates.read', 'candidates.read_pii'],
+      };
+
+      // Begin an uncommitted reassignment transaction on prismaB: move ALL apps from RecA -> RecB
+      const txUpdated = createDeferred<void>();
+      const allowTxCommit = createDeferred<void>();
+      const reassignTx = prismaB.$transaction(async (tx) => {
+        await tx.jobApplication.updateMany({
+          where: { candidateId },
+          data: { assignedRecruiterId: recBId },
+        });
+        txUpdated.resolve();
+        await allowTxCommit.promise;
+      });
+
+      await withTimeout(txUpdated.promise, 5_000, 'Reassignment tx updated rows');
+
+      // While reassignment is UNCOMMITTED:
+      // - RecA must observe coherent pre-reassignment state (authorized, count=2) in ONE SQL statement
+      observedSql.length = 0;
+      const preRecA = await getDetail.execute({ actor: recAActor, candidateId });
+      assert.strictEqual(
+        observedSql.length,
+        1,
+        `Expected findScopedDetailById to execute as 1 SQL statement, observed ${observedSql.length}`,
+      );
+      assert.strictEqual(preRecA.id, candidateId);
+      assert.strictEqual(preRecA.applicationCount, 2);
+
+      // - RecB must be denied (uniform PermissionDeniedException, zero PII)
+      await assert.rejects(
+        () => getDetail.execute({ actor: recBActor, candidateId }),
+        (err: unknown) => err instanceof PermissionDeniedException,
+      );
+      // - Nonexistent candidate for RecB produces identical PermissionDeniedException
+      await assert.rejects(
+        () => getDetail.execute({ actor: recBActor, candidateId: randomUUID() }),
+        (err: unknown) => err instanceof PermissionDeniedException,
+      );
+
+      // Commit the reassignment
+      allowTxCommit.resolve();
+      await reassignTx;
+
+      // After COMMIT:
+      // - RecA must be denied (no longer assigned to any application)
+      await assert.rejects(
+        () => getDetail.execute({ actor: recAActor, candidateId }),
+        (err: unknown) => err instanceof PermissionDeniedException,
+      );
+      // - RecB must observe coherent post-reassignment state (authorized, count=2) in ONE SQL statement
+      observedSql.length = 0;
+      const postRecB = await getDetail.execute({ actor: recBActor, candidateId });
+      assert.strictEqual(observedSql.length, 1);
+      assert.strictEqual(postRecB.id, candidateId);
+      assert.strictEqual(postRecB.applicationCount, 2);
+      // - HR Manager continues to see complete count (2)
+      const hrDetail = await getDetail.execute({ actor: hrActor, candidateId });
+      assert.strictEqual(hrDetail.applicationCount, 2);
+    } finally {
+      await instrumentedPrisma.$disconnect();
+    }
+  });
 });

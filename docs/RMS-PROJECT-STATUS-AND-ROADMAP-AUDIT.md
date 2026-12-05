@@ -291,8 +291,8 @@ Terdapat **8 SQL migrations** yang membentuk **16 model** (`schema.prisma`):
   - Accepted commits: `c44e122784cbf73bdc9452579b94f9e228f36dba` (implementation), `ecfa207234780df473f03d37a9ababfa1209791f` (PostgreSQL verification), `2ec48fa3274b46cdf6f7ace2f48e587398183acd` (review fixes R-01..R-04), `ae9d06af9d089c9fd658e7ba912388a2beeb215a` (controlled migration execution on `mso_recruitment.public`, 10/10 migrations applied).
 - **Stage 4B.4 (Prisma Repository Adapters):** **APPROVED & CLOSED** by Product Owner (commits `0a3ce970b3f74cd9d9d9fc5fdebc2f7936b952eb` and `732e01e101cc653db035aa00b83a3f0c68c9a258`).
 - **Stage 4B.5 (Private Local Storage, Request Fingerprint & Application Number):** **APPROVED & CLOSED** by Product Owner (accepted baseline commit `fb1d8309e22319bff2aa8654d14783e85aa97a30`; all findings `R-01` through `R-09` resolved and verified under Node.js `v24.22.2`).
-- **Stage 4B.6 (Application Use Cases & Review Fix — `SubmitPublicApplication`, `ListCandidates`, `GetCandidateDetail`):** **REVIEW FIX COMPLETED — WAITING FOR INDEPENDENT REVIEW**.
-  - Resolved independent review findings `R-01` through `R-05` and implemented `PO-4B.6-08` (idempotency replay across privacy policy rotation).
+- **Stage 4B.6 (Application Use Cases & Final Targeted Correction — `SubmitPublicApplication`, `ListCandidates`, `GetCandidateDetail`):** **FINAL TARGETED CORRECTION COMPLETED — WAITING FOR INDEPENDENT REVIEW**.
+  - Resolved independent review findings `R-01` through `R-09` and implemented `PO-4B.6-08` (idempotency replay across privacy policy rotation).
   - **Updated Stage 4B Official Roadmap (5 December 2026 — PO-4B.6-06):**
 
 | Stage | Scope | Status |
@@ -302,9 +302,9 @@ Terdapat **8 SQL migrations** yang membentuk **16 model** (`schema.prisma`):
 | 4B.3 | Domain, Ports and Migration | APPROVED & CLOSED |
 | 4B.4 | Persistence Adapters | APPROVED & CLOSED |
 | 4B.5 | Private Storage, Fingerprint and Application Number | APPROVED & CLOSED |
-| 4B.6 | Application Use Cases and Review Fix | CURRENT (REVIEW FIX COMPLETED — WAITING FOR INDEPENDENT REVIEW) |
+| 4B.6 | Application Use Cases and Final Targeted Correction | CURRENT (FINAL TARGETED CORRECTION COMPLETED — WAITING FOR INDEPENDENT REVIEW) |
 | 4B.6A | Privacy Policy Management (`PO-4B.6-05`, `PO-4B.6-06`, `PO-4B.6-07`) | PENDING |
-| 4B.7 | Public Application HTTP and Multipart (gated by `multer <2.5.0` remediation) | PENDING |
+| 4B.7 | Public Application HTTP and Multipart (gated by `multer >=2.5.0` remediation) | PENDING |
 | 4B.8 | PostgreSQL HTTP E2E | PENDING |
 
   - Substage completion metric: **5 of 9 substages (~55.6%)** approved & closed (not an effort-weighted project completion estimate).
